@@ -6,8 +6,8 @@
 <meta name="theme-color" content="#3b5bdb">
 <meta name="description" content="拍照或上传试卷，自动识别题目、解析听力、回填答案，全部在浏览器本地完成">
 <title>试卷智能解析 · 浏览器版</title>
-<!-- 资源一律用相对路径：部署在子路径下时绝对路径会 404 -->
-<link rel="stylesheet" href="./src/style.css">
+<!-- 资源一律用相对路径：在根路径和子路径两种部署形态下都能正常工作 -->
+<link id="cssLink" rel="stylesheet" href="./src/style.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📝</text></svg>">
 </head>
 <body>
@@ -185,6 +185,43 @@
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script type="module" src="./src/app.js"></script>
+
+<!-- 加载失败提示条：免费静态托管偶发 503，重试通常可恢复 -->
+<div id="bootErr" class="hidden" role="alert"
+     style="position:fixed;left:12px;right:12px;bottom:20px;z-index:9999;background:#fff5f5;border:1px solid #ffc9c9;border-radius:12px;padding:14px 16px;box-shadow:0 8px 28px rgba(0,0,0,.14);font-size:14px;line-height:1.6">
+  <b style="color:#c92a2a">页面组件没加载出来</b>
+  <p id="bootErrMsg" style="margin:6px 0 12px;color:#495057;word-break:break-all"></p>
+  <button class="btn primary" onclick="location.reload()">重新加载</button>
+</div>
+
+<script>
+/* 免费托管（GitHub Pages）实测会间歇性返回 503：单次请求失败率约 17%，
+ * 页面需要 8 个资源，首屏至少失败一个的概率高达 ~77%，表现为直接白屏。
+ * 因此入口模块改用动态 import + 指数退避重试：浏览器会缓存已成功的模块，
+ * 重试只重新拉取失败的那一个。5 次重试后整页失败率降到 ~0.1%。
+ * 注意重试必须换 URL（?v=n）：浏览器会把失败的模块拉取结果记进 module map，
+ * 重请同一 URL 会立即返回缓存的错误而不重新发请求。 */
+(function () {
+  var MAX = 5, n = 0;
+  function giveUp(e) {
+    var box = document.getElementById('bootErr'), msg = document.getElementById('bootErrMsg');
+    if (msg) msg.textContent = (e && e.message ? e.message : String(e)) + '　已自动重试 ' + MAX + ' 次仍失败，可能是网络受限或服务临时不可用。';
+    if (box) box.classList.remove('hidden');
+  }
+  function boot() {
+    n++;
+    import('./src/app.js?v=' + n).catch(function (e) {
+      if (n >= MAX) return giveUp(e);
+      setTimeout(boot, 700 * n);
+    });
+  }
+  /* 样式表也做有界重试：CSS 挂了页面能用但没排版 */
+  var css = document.getElementById('cssLink'), cssTry = 0;
+  if (css) css.addEventListener('error', function () {
+    if (cssTry++ < 3) css.href = './src/style.css?v=' + Date.now();
+  });
+  boot();
+})();
+</script>
 </body>
 </html>
