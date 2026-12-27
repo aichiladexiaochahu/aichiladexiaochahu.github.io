@@ -15,7 +15,7 @@ const NUM_WORDS = {
   fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
 };
 const NUM_ALT = Object.keys(NUM_WORDS).join('|');
-const RE_Q_MARK = new RegExp(`(?:question|number|no\\.?)\\s*(\\d{1,3}|${NUM_ALT})\\b`, 'i');
+const RE_Q_MARK = new RegExp(`(?:question|number|no\.?)\s*(\d{1,3}|${NUM_ALT})\b`, 'i');
 const GAP_SEC = 0.9;                                  // 对应 Python 的 listening_gap_sec
 
 function markValue(raw) {
@@ -149,7 +149,7 @@ export function alignToQuestions(segments, listeningQuestions, groups = null) {
       out[String(n)] = marked[n] !== undefined
         ? marked[n]
         /* 录音里没口播这题的题号（Whisper 漏识或题号被连读吞掉）：
-           回填完整原文并显式标注，继不留空 */
+           回填完整原文并显式标注，绝不留空 */
         : '[未定位到本题独立录音片段，以下为完整听力原文]\n' + full;
     }
     if (Object.keys(out).length) return out;
@@ -298,6 +298,10 @@ async function hasWebGPU() {
 
 export async function transcribeApi(file, cfg, onStatus) {
   /* OpenAI 兼容 /audio/transcriptions。浏览器直连需注意目标服务是否允许跨域。 */
+  if (!cfg.asrModel?.trim()) {
+    throw new Error('当前厂商预设没有可用的语音识别模型（如 DeepSeek、智谱不提供语音接口）。'
+                  + '请改用「浏览器本地转写」，或直接「粘贴听力原文」。');
+  }
   const url = (cfg.baseUrl || 'https://ark.cn-beijing.volces.com/api/v3').replace(/\/$/, '')
             + (cfg.asrPath || '/audio/transcriptions');
   onStatus?.('调用云端语音识别…');
@@ -307,7 +311,17 @@ export async function transcribeApi(file, cfg, onStatus) {
   if (cfg.language) fd.append('language', cfg.language);
   fd.append('response_format', 'verbose_json');
   const r = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${cfg.apiKey}` }, body: fd });
-  if (!r.ok) throw new Error(`ASR 接口 ${r.status}: ${(await r.text()).slice(0, 300)}`);
+  if (!r.ok) {
+    const code = r.status, body = (await r.text()).slice(0, 300);
+    let hint = '';
+    if (code === 401 || code === 403) {
+      hint = '　Key 被拒：火山 Agent Plan 专属 Key 与方舟普通 Key 不通用，'
+           + '确认设置里的「厂商预设」与你手里的 Key 匹配。';
+    } else if (code === 404) {
+      hint = '　该厂商不支持这个语音接口路径，去设置改「语音接口路径」，或改用浏览器本地转写。';
+    }
+    throw new Error(`ASR 接口 ${code}: ${body}${hint}`);
+  }
   const j = await r.json();
   const segs = (j.segments || []).map(s => ({ start: Number(s.start || 0), end: Number(s.end || 0), text: String(s.text || '').trim() }))
              .filter(s => s.text);

@@ -1,8 +1,8 @@
-/* app.js — 主控：上传 → 摊取 → OCR → 切题 → 听力 → 作答 → 渲染 → 导出
+/* app.js — 主控：上传 → 摄取 → OCR → 切题 → 听力 → 作答 → 渲染 → 导出
  *
  * 手机内存注意：300dpi 的 A4 画布约 2480×3508×4 ≈ 35MB，多页会直接 OOM。
  * 所以每页 OCR 完成后立刻把画布转成压缩 JPEG dataURL（用于「原图」页与原题截图），
- * 然后把画布宽高置 0 主动释放，让 GC 能回收。
+ * 然后释放原始画布引用，让 GC 能回收。
  */
 import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js';
 import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js';
@@ -21,9 +21,30 @@ const S = {
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 
+/* 常见厂商的 OpenAI 兼容地址。选预设只负责把下面几个输入框填好，
+   字段仍可手动改——预设是省得你去抄文档，不是硬性限制。
+   注意：Agent Plan 专属 Key（非 sk- 开头）必须配 /api/plan/v3，
+   与方舟普通 Key 的 /api/v3 不通用，混用会 401。 */
+const PRESETS = {
+  ark:       { base: 'https://ark.cn-beijing.volces.com/api/v3',
+               model: 'doubao-seed-1-6-250615', asr: 'doubao-seed-asr-250815', asrPath: '/audio/transcriptions' },
+  plan:      { base: 'https://ark.cn-beijing.volces.com/api/plan/v3',
+               model: 'ark-code-latest', asr: '', asrPath: '' },
+  openai:    { base: 'https://api.openai.com/v1', model: 'gpt-4o-mini',
+               asr: 'whisper-1', asrPath: '/audio/transcriptions' },
+  deepseek:  { base: 'https://api.deepseek.com', model: 'deepseek-chat', asr: '', asrPath: '' },
+  zhipu:     { base: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', asr: '', asrPath: '' },
+  silicon:   { base: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', asr: '', asrPath: '' },
+  dashscope: { base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', asr: '', asrPath: '' },
+  moonshot:  { base: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', asr: '', asrPath: '' },
+  groq:      { base: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile',
+               asr: 'whisper-large-v3', asrPath: '/audio/transcriptions' },
+};
+
 function loadCfg() {
   const d = { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
               model: 'doubao-seed-1-6-250615', asrModel: 'doubao-seed-asr-250815',
+              asrPath: '/audio/transcriptions', provider: '',
               apiKey: '', boost: true, langs: 'chi_sim+eng',
               whisper: 'Xenova/whisper-tiny', mirror: true };
   try { Object.assign(d, JSON.parse(localStorage.getItem('ps_cfg') || '{}')); } catch { /* ignore */ }
@@ -115,6 +136,7 @@ function renderFileList() {
       ul.appendChild(li);
     });
   }
+  const ok = S.papers.length > 0 || ($('#listeningText').value.trim() && S.audios.length === 0 && S.papers.length > 0);
   $('#btnRun').disabled = S.papers.length === 0;
   $('#runHint').textContent = S.papers.length === 0
     ? '请先选择至少一份试卷'
@@ -132,6 +154,8 @@ document.addEventListener('paste', e => {
 function openDrawer() {
   $('#cfgBase').value = S.cfg.baseUrl; $('#cfgModel').value = S.cfg.model;
   $('#cfgAsr').value = S.cfg.asrModel; $('#cfgKey').value = S.cfg.apiKey;
+  $('#cfgAsrPath').value = S.cfg.asrPath || '/audio/transcriptions';
+  $('#cfgPreset').value = PRESETS[S.cfg.provider] ? S.cfg.provider : '';
   $('#optBoost').checked = S.cfg.boost; $('#optLangs').value = S.cfg.langs;
   $('#optWhisper').value = S.cfg.whisper; $('#optMirror').checked = S.cfg.mirror;
   $('#drawer').classList.remove('hidden');
@@ -147,7 +171,7 @@ async function run() {
   stage('准备…', 2);
 
   try {
-    /* ---- 1. 摊取 + OCR ---- */
+    /* ---- 1. 摄取 + OCR ---- */
     await loadTesseract(m => stage(m, 5));
     if (S.cfg.boost) stage('已开启英文空格增强：每页会识别两遍，耗时约翻倍', 5);
 
@@ -313,7 +337,7 @@ async function run() {
     console.error(e);
     log('✗ 失败：' + (e?.message || e));
     toast(e?.message === '已取消' ? '已取消' : '解析失败：' + (e?.message || e), e?.message === '已取消' ? '' : 'err');
-    show('stepUpload');
+    if (e?.message !== '已取消') show('stepUpload'); else show('stepUpload');
   } finally {
     S.running = false;
   }
@@ -581,7 +605,20 @@ async function testCfg() {
         messages: [{ role: 'user', content: '回复“ok”' }], max_tokens: 8 }),
     });
     if (r.ok) { msg.textContent = '✓ 连通正常'; msg.style.color = 'var(--ok)'; }
-    else { msg.textContent = `✗ ${r.status}: ${(await r.text()).slice(0, 120)}`; msg.style.color = 'var(--err)'; }
+    else {
+      const code = r.status, body = (await r.text()).slice(0, 140);
+      let hint = '';
+      if (code === 401 || code === 403) {
+        hint = '　Key 被拒：确认用的是这家厂商的 Key。火山 Agent Plan 专属 Key（非 sk- 开头）'
+             + '必须把预设选成「Agent Plan」，它的地址是 /api/plan/v3，和普通的 /api/v3 不通用。';
+      } else if (code === 404) {
+        hint = '　地址或模型名不对：检查「接口地址」结尾是否带版本路径、模型 ID 是否拼对。';
+      } else if (code === 429) {
+        hint = '　触发限流或额度用完。';
+      }
+      msg.textContent = `✗ ${code}: ${body}${hint}`;
+      msg.style.color = 'var(--err)';
+    }
   } catch (e) {
     msg.textContent = '✗ 请求失败：' + e.message
       + '（浏览器直连需目标服务允许跨域；火山方舟等厂商通常允许）';
@@ -618,7 +655,9 @@ function bind() {
   $('#btnSaveCfg').onclick = () => {
     S.cfg.baseUrl = $('#cfgBase').value.trim() || S.cfg.baseUrl;
     S.cfg.model = $('#cfgModel').value.trim() || S.cfg.model;
-    S.cfg.asrModel = $('#cfgAsr').value.trim() || S.cfg.asrModel;
+    S.cfg.asrModel = $('#cfgAsr').value.trim();
+    S.cfg.asrPath = $('#cfgAsrPath').value.trim() || '/audio/transcriptions';
+    S.cfg.provider = $('#cfgPreset').value;
     S.cfg.apiKey = $('#cfgKey').value.trim();
     S.cfg.boost = $('#optBoost').checked;
     S.cfg.langs = $('#optLangs').value;
@@ -628,6 +667,16 @@ function bind() {
     toast('设置已保存在本机浏览器', 'ok');
     $('#btnLlmSolve')?.classList.toggle('hidden', !hasKey());
     updateAsrWarn();
+  };
+  /* 选预设只填「非空」的字段：某家没有语音模型时不清空你已有的配置 */
+  $('#cfgPreset').onchange = () => {
+    const p = PRESETS[$('#cfgPreset').value];
+    if (!p) return;
+    $('#cfgBase').value = p.base;
+    $('#cfgModel').value = p.model;
+    if (p.asr) $('#cfgAsr').value = p.asr;
+    if (p.asrPath) $('#cfgAsrPath').value = p.asrPath;
+    toast(`已填入「${$('#cfgPreset').selectedOptions[0].textContent}」的默认配置，可直接改`, 'ok');
   };
   $('#btnTestCfg').onclick = () => { $('#btnSaveCfg').click(); testCfg(); };
   $$('input[name=asrMode]').forEach(r => r.onchange = updateAsrWarn);

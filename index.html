@@ -162,11 +162,27 @@
 
       <h4>大模型 Key（可选）</h4>
       <p class="hint">填了之后可以：云端转写听力（快且准）、自动作答与讲解。<b>不填也能正常识别题目</b>。<br>
+        支持任意厂商的 OpenAI 兼容接口，<b>Key 什么格式都行</b>——<code>sk-</code> 开头的、火山 Agent Plan 那种长串、
+        别家的都原样粘贴即可，<b>不需要也不可以自己补前缀</b>。<br>
         Key 只存在你自己浏览器的 localStorage 里，不会上传到任何服务器；请求由你的浏览器直接发给所选厂商。</p>
-      <label class="row">接口地址<input id="cfgBase" type="text" placeholder="https://ark.cn-beijing.volces.com/api/v3"></label>
-      <label class="row">模型名<input id="cfgModel" type="text" placeholder="doubao-seed-1-6-250615"></label>
-      <label class="row">语音模型<input id="cfgAsr" type="text" placeholder="doubao-seed-asr-250815"></label>
-      <label class="row">API Key<input id="cfgKey" type="password" placeholder="sk-…" autocomplete="off"></label>
+      <label class="row">厂商预设
+        <select id="cfgPreset">
+          <option value="" selected>自定义（保持下面已填内容）</option>
+          <option value="ark">火山方舟 · 按量付费（普通 Key）</option>
+          <option value="plan">火山方舟 · Agent Plan（专属 Key，非 sk- 开头）</option>
+          <option value="openai">OpenAI</option>
+          <option value="deepseek">DeepSeek</option>
+          <option value="zhipu">智谱 GLM</option>
+          <option value="silicon">硅基流动</option>
+          <option value="dashscope">阿里百炼</option>
+          <option value="moonshot">Moonshot</option>
+          <option value="groq">Groq</option>
+        </select></label>
+      <label class="row">接口地址<input id="cfgBase" type="text" placeholder="https://厂商地址"></label>
+      <label class="row">模型名<input id="cfgModel" type="text" placeholder="模型 ID"></label>
+      <label class="row">语音模型<input id="cfgAsr" type="text" placeholder="该厂商的语音模型 ID，没有就留空"></label>
+      <label class="row">语音接口路径<input id="cfgAsrPath" type="text" placeholder="/audio/transcriptions"></label>
+      <label class="row">API Key<input id="cfgKey" type="password" placeholder="原样粘贴，不限格式" autocomplete="off"></label>
       <div class="actions row2">
         <button id="btnSaveCfg" class="btn primary sm">保存</button>
         <button id="btnTestCfg" class="btn sm">测试连通</button>
