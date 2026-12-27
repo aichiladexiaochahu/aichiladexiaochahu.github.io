@@ -15,7 +15,10 @@ const NUM_WORDS = {
   fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
 };
 const NUM_ALT = Object.keys(NUM_WORDS).join('|');
-const RE_Q_MARK = new RegExp(`(?:question|number|no\.?)\s*(\d{1,3}|${NUM_ALT})\b`, 'i');
+/* 注意：这里走 new RegExp(模板串)，模板串里的反斜杠必须写两层。
+   写成一层会被 JS 当无效转义吃掉（\\.→. 、\\s→s 、\\b→退格符），
+   正则就永远匹配不上「Question 1」这类口播标记。 */
+const RE_Q_MARK = new RegExp(`(?:question|number|no\\.?)\\s*(\\d{1,3}|${NUM_ALT})\\b`, 'i');
 const GAP_SEC = 0.9;                                  // 对应 Python 的 listening_gap_sec
 
 function markValue(raw) {
