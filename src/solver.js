@@ -158,6 +158,18 @@ const SOLVE_SYSTEM = `你是一位经验丰富的中国中学全科教师，正�
 4. explanation 用中文，说清「为什么选它」以及「其他选项为什么错」，理科题给出完整推导步骤，公式用 LaTeX 的 $...$ 包裹。
 5. 题目信息不足（图片缺失、材料被截断）时，confidence 给低分并在 explanation 指出缺什么，不要编造。`;
 
+/* 双模型交叉校验：主模型作答后，用校验模型审阅，降低单模型幻觉。
+ * 只校验「大模型 / 本地推断」出来的答案（answer_source 为 llm 或 local），
+ * 卷面已印的参考答案（answer_key / printed）是标准答案，无需复核。 */
+const VERIFY_SYSTEM = `你是一位严格的阅卷校验员，正在复核另一位 AI 教师给出的答案。
+
+请逐题判断候选答案是否正确。严格要求：
+1. 只输出 JSON，格式为 {"results": [{"number": "题号原文", "verdict": "correct"|"wrong", "correct_answer": "修正后的答案", "explanation": "判定理由", "confidence": 0.95}]}
+2. number 必须与输入的 number 完全一致，不得改写、漏题、凭空增题。
+3. 敢于推翻：只要发现步骤、公式、结论有任何错误，verdict 必须为 "wrong"，correct_answer 填修正后的正确答案。
+4. 不盲目附和，也不鸡蛋里挑骨头：答案确实正确时 verdict 为 "correct"，correct_answer 可留空字符串。
+5. 选择题修正答案只写字母（如 "B"，多选 "ACD"）；填空题多空用 " | " 分隔；解答题给出正确结论，可用 Markdown。`;
+
 function pack(q) {
   const d = { number: q.number, section: q.section, type: q.qtype, stem: String(q.stem || '').slice(0, 3000) };
   if (q.options?.length) {
@@ -228,6 +240,56 @@ export async function llmSolve(questions, cfg, batch = 6, onStatus) {
     } catch (e) {
       stats.failed += part.length;
       onStatus?.(`⚠ 本批作答失败：${e.message}`);
+    }
+  }
+  return stats;
+}
+
+/* 双模型交叉校验：主模型作答后，用校验模型复核，降低单模型幻觉。
+ * 只校验「大模型 / 本地推断」出来的答案（answer_source 为 llm 或 local），
+ * 卷面已印的参考答案（answer_key / printed）是标准答案，无需复核。 */
+export async function verifySolve(questions, cfg, batch = 6, onStatus) {
+  if (!cfg.verifyModel) return { checked: 0, corrected: 0, failed: 0 };
+  const todo = questions.filter(q => q.answer
+    && (q.answer_source === 'llm' || q.answer_source === 'local'));
+  const stats = { checked: 0, corrected: 0, failed: 0 };
+  if (!todo.length) return stats;
+  const vcfg = { ...cfg, model: cfg.verifyModel };   // 校验模型与主模型同厂商同 Key，只换 model
+  const sorted = [...todo].sort((a, b) => (a.section || '').localeCompare(b.section || '') || a.seq - b.seq);
+  for (let i = 0; i < sorted.length; i += batch) {
+    const part = sorted.slice(i, i + batch);
+    onStatus?.(`交叉校验 ${i + 1}-${i + part.length} / ${sorted.length}`);
+    try {
+      const payload = part.map(q => ({
+        ...pack(q),
+        candidate_answer: String(q.answer || ''),
+        candidate_explanation: String(q.explanation || '').slice(0, 3000),
+      }));
+      const raw = await chat(vcfg, [
+        { role: 'system', content: VERIFY_SYSTEM },
+        { role: 'user', content: JSON.stringify({ questions: payload }) },
+      ]);
+      const parsed = parseJsonLoose(raw);
+      const results = parsed?.results || parsed?.data || [];
+      const byNum = new Map(results.map(r => [String(r.number), r]));
+      for (const q of part) {
+        const r = byNum.get(String(q.number));
+        if (!r) continue;
+        stats.checked++;
+        if (String(r.verdict).toLowerCase() === 'wrong') {
+          const fix = String(r.correct_answer || '').trim();
+          if (fix) { q.answer = fix; q.answer_source = 'llm'; q.verified = 'corrected'; }
+          q.verify_note = String(r.explanation || '校验模型判定原答案有误');
+          stats.corrected++;
+        } else {
+          q.verified = 'confirmed';
+          if (r.explanation) q.verify_note = String(r.explanation);
+        }
+        if (r.confidence !== undefined) q.verify_confidence = Number(r.confidence) || 0;
+      }
+    } catch (e) {
+      stats.failed += part.length;
+      onStatus?.(`⚠ 本批校验失败：${e.message}`);
     }
   }
   return stats;
