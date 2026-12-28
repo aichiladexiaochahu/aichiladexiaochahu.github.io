@@ -10,7 +10,7 @@ import {
   alignToQuestions, detectGroups, segmentsToSrt, segmentsFromText,
   transcribeBrowser, transcribeApi, decodeAudioTo16k,
 } from './listening.js';
-import { localSolve, llmSolve } from './solver.js';
+import { localSolve, llmSolve, verifySolve } from './solver.js';
 import * as EXP from './export.js';
 import { PROXY, apiHeaders } from './proxy.js';
 
@@ -30,6 +30,7 @@ const PRESETS = {
   /* 火山方舟豆包：新用户送 50 万 tokens 免费额度，走网页代理（直连有 CORS） */
   ark:       { base: PROXY.base,
                model: 'doubao-seed-2-1-pro-260915', upstream: 'ark',
+               verifyModel: 'deepseek-v4-1-flash-261214',
                asr: 'doubao-seed-asr-250815', asrPath: '/audio/transcriptions' },
   plan:      { base: 'https://ark.cn-beijing.volces.com/api/plan/v3',
                model: 'ark-code-latest', asr: '', asrPath: '' },
@@ -49,7 +50,8 @@ const PRESETS = {
 function loadCfg() {
   const d = { baseUrl: PROXY.base,
               model: 'doubao-seed-2-1-pro-260915', asrModel: '', asrPath: '', provider: 'ark',
-              upstream: 'ark', apiKey: '', boost: true, langs: 'chi_sim+eng',
+              upstream: 'ark', verifyModel: '', verifyEnabled: false,
+              apiKey: '', boost: true, langs: 'chi_sim+eng',
               whisper: 'Xenova/whisper-tiny', mirror: true };
   try { Object.assign(d, JSON.parse(localStorage.getItem('ps_cfg') || '{}')); } catch { /* ignore */ }
   return d;
@@ -159,6 +161,8 @@ function openDrawer() {
   $('#cfgBase').value = S.cfg.baseUrl; $('#cfgModel').value = S.cfg.model;
   $('#cfgAsr').value = S.cfg.asrModel; $('#cfgKey').value = S.cfg.apiKey;
   $('#cfgAsrPath').value = S.cfg.asrPath || '/audio/transcriptions';
+  $('#cfgVerifyModel').value = S.cfg.verifyModel || '';
+  $('#cfgVerify').checked = !!S.cfg.verifyEnabled;
   $('#cfgPreset').value = PRESETS[S.cfg.provider] ? S.cfg.provider : '';
   $('#optBoost').checked = S.cfg.boost; $('#optLangs').value = S.cfg.langs;
   $('#optWhisper').value = S.cfg.whisper; $('#optMirror').checked = S.cfg.mirror;
@@ -320,6 +324,17 @@ async function run() {
       catch (e) { log('⚠ 大模型作答失败：' + e.message); }
     }
 
+    /* ---- 6.5 双模型交叉校验（可选） ---- */
+    let verifyStats = { checked: 0, corrected: 0, failed: 0 };
+    if (S.cfg.verifyEnabled && S.cfg.verifyModel && hasKey()) {
+      stage('用校验模型复核答案…', 96);
+      try { verifyStats = await verifySolve(res.questions, S.cfg, 6, m => stage(m, undefined)); }
+      catch (e) { log('⚠ 交叉校验失败：' + e.message); }
+      if (verifyStats.checked) {
+        log(`交叉校验：复核 ${verifyStats.checked} 题，纠错 ${verifyStats.corrected} 题，失败 ${verifyStats.failed}`);
+      }
+    }
+
     /* ---- 7. 组装结果 ---- */
     const title = guessTitle(res.preamble, res.questions, S.papers[0]?.name);
     S.result = {
@@ -327,7 +342,7 @@ async function run() {
       listening, thumbs,
       meta: {
         pages: pages.length, engine: 'browser(tesseract.js)',
-        stats: { local: stats, llm: llmStats },
+        stats: { local: stats, llm: llmStats, verify: verifyStats },
         answer_key: flatKey, answer_key_by_group: keyByGroup,
         answer_zones: res.answer_zones, restart_pages: res.restart_pages,
         groups: detectGroups(listeningQs),
@@ -466,6 +481,14 @@ function renderQ(q) {
     a.innerHTML = `<b>${esc(q.answer)}</b> <span style="color:#888;font-size:11.5px">${esc(srcName(q.answer_source))}</span>`;
     parts.push(a);
   }
+  if (q.verified === 'confirmed') {
+    const v = document.createElement('div'); v.className = 'vtag ok'; v.textContent = '✓ 双模型一致';
+    parts.push(v);
+  } else if (q.verified === 'corrected') {
+    const v = document.createElement('div'); v.className = 'vtag warn'; v.textContent = '⚠ 交叉校验已纠错';
+    parts.push(v);
+  }
+  if (q.verify_note) parts.push(sec('交叉校验评语', q.verify_note));
   if (q.explanation) parts.push(sec('解析', q.explanation));
   if (q.note) { const n = document.createElement('div'); n.className = 'note'; n.textContent = '⚠ ' + q.note; parts.push(n); }
   if (q.crop) {
@@ -664,6 +687,8 @@ function bind() {
     S.cfg.provider = $('#cfgPreset').value;
     S.cfg.upstream = PRESETS[S.cfg.provider]?.upstream || '';
     S.cfg.apiKey = $('#cfgKey').value.trim();
+    S.cfg.verifyModel = $('#cfgVerifyModel').value.trim();
+    S.cfg.verifyEnabled = $('#cfgVerify').checked;
     S.cfg.boost = $('#optBoost').checked;
     S.cfg.langs = $('#optLangs').value;
     S.cfg.whisper = $('#optWhisper').value;
@@ -679,6 +704,7 @@ function bind() {
     if (!p) return;
     $('#cfgBase').value = p.base;
     $('#cfgModel').value = p.model;
+    if (p.verifyModel) $('#cfgVerifyModel').value = p.verifyModel;
     if (p.asr) $('#cfgAsr').value = p.asr;
     if (p.asrPath) $('#cfgAsrPath').value = p.asrPath;
     toast(`已填入「${$('#cfgPreset').selectedOptions[0].textContent}」的默认配置，可直接改`, 'ok');
@@ -703,6 +729,11 @@ function bind() {
     try {
       const st = await llmSolve(S.result.questions, S.cfg, 6, m => stage(m, undefined));
       S.result.meta.stats.llm = st;
+      if (S.cfg.verifyEnabled && S.cfg.verifyModel) {
+        stage('用校验模型复核…', 60);
+        const vs = await verifySolve(S.result.questions, S.cfg, 6, m => stage(m, undefined));
+        S.result.meta.stats.verify = vs;
+      }
       stage(`完成：作答 ${st.solved} 题，失败 ${st.failed}`, 100);
       render(); show('stepResult');
       toast(`大模型补全 ${st.solved} 题`, 'ok');
