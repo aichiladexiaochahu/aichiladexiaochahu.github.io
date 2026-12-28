@@ -12,6 +12,7 @@ import {
 } from './listening.js';
 import { localSolve, llmSolve } from './solver.js';
 import * as EXP from './export.js';
+import { PROXY, apiHeaders } from './proxy.js';
 
 /* ------------------------------------------------------------ 状态 */
 const S = {
@@ -32,7 +33,9 @@ const PRESETS = {
                model: 'ark-code-latest', asr: '', asrPath: '' },
   openai:    { base: 'https://api.openai.com/v1', model: 'gpt-4o-mini',
                asr: 'whisper-1', asrPath: '/audio/transcriptions' },
-  deepseek:  { base: 'https://api.deepseek.com', model: 'deepseek-chat', asr: '', asrPath: '' },
+  /* DeepSeek 走网页代理：官方直连有 CORS，会被浏览器拦（Load failed）。
+     这个预设自动填代理地址，你只需填自己的 DeepSeek Key。 */
+  deepseek:  { base: PROXY.base, model: 'deepseek-flash', asr: '', asrPath: '' },
   zhipu:     { base: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', asr: '', asrPath: '' },
   silicon:   { base: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', asr: '', asrPath: '' },
   dashscope: { base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', asr: '', asrPath: '' },
@@ -42,9 +45,8 @@ const PRESETS = {
 };
 
 function loadCfg() {
-  const d = { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-              model: 'doubao-seed-1-6-250615', asrModel: 'doubao-seed-asr-250815',
-              asrPath: '/audio/transcriptions', provider: '',
+  const d = { baseUrl: PROXY.base,
+              model: 'deepseek-flash', asrModel: '', asrPath: '', provider: 'deepseek',
               apiKey: '', boost: true, langs: 'chi_sim+eng',
               whisper: 'Xenova/whisper-tiny', mirror: true };
   try { Object.assign(d, JSON.parse(localStorage.getItem('ps_cfg') || '{}')); } catch { /* ignore */ }
@@ -600,7 +602,7 @@ async function testCfg() {
     const url = S.cfg.baseUrl.replace(/\/$/, '') + '/chat/completions';
     const r = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${S.cfg.apiKey}` },
+      headers: apiHeaders(S.cfg),
       body: JSON.stringify({ model: S.cfg.model,
         messages: [{ role: 'user', content: '回复“ok”' }], max_tokens: 8 }),
     });
