@@ -1,0 +1,34 @@
+name: sync-site
+
+# 从最新站点包同步 index.html / src 到仓库根目录，触发 GitHub Pages 重新发布。
+# 这样不用把 150KB 源码逐个文件通过接口写入。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载最新站点包
+        run: |
+          set -e
+          curl -fsSL -A "Mozilla/5.0" -o /tmp/site.tar.gz "https://aka.doubaocdn.com/s/HaGGkijPgp"
+          ls -l /tmp/site.tar.gz
+          tar -xzf /tmp/site.tar.gz -C .
+          ls -l index.html src
+
+      - name: 提交并推送
+        run: |
+          git config user.name "site-sync-bot"
+          git config user.email "site-sync-bot@users.noreply.github.com"
+          git add index.html src README.md .nojekyll
+          git commit -m "sync latest site [skip ci]" || echo "nothing to commit"
+          git push
