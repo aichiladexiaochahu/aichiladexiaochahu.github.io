@@ -20,7 +20,7 @@ jobs:
       - name: 下载最新站点包
         run: |
           set -e
-          curl -fsSL -A "Mozilla/5.0" -o /tmp/site.tar.gz "https://aka.doubaocdn.com/s/KefzOegL0d"
+          curl -fsSL -A "Mozilla/5.0" -o /tmp/site.tar.gz "https://aka.doubaocdn.com/s/FWTzDKh5Y5"
           ls -l /tmp/site.tar.gz
           tar -xzf /tmp/site.tar.gz -C .
           ls -l index.html src
