@@ -4,15 +4,15 @@
  * 所以每页 OCR 完成后立刻把画布转成压缩 JPEG dataURL（用于「原图」页与原题截图），
  * 然后释放原始画布引用，让 GC 能回收。
  */
-import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=m';
-import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=m';
+import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=n';
+import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=n';
 import {
   alignToQuestions, detectGroups, segmentsToSrt, segmentsFromText,
   transcribeBrowser, transcribeApi, decodeAudioTo16k,
-} from './listening.js?b=m';
-import { localSolve, llmSolve, verifySolve, visionOcr } from './solver.js?b=m';
-import * as EXP from './export.js?b=m';
-import { PROXY, apiHeaders } from './proxy.js?b=m';
+} from './listening.js?b=n';
+import { localSolve, llmSolve, verifySolve, visionOcr } from './solver.js?b=n';
+import * as EXP from './export.js?b=n';
+import { PROXY, apiHeaders } from './proxy.js?b=n';
 
 /* ------------------------------------------------------------ 状态 */
 const S = {
@@ -272,6 +272,20 @@ async function run() {
       thumbs.push({ index: p.index, url: tc.toDataURL('image/jpeg', 0.78), name: p.name,
                     w: c.width, h: c.height });
     }
+    /* 给题目挂上原页图：几何/函数图像/表格读不出文字，解题时把整页图带给视觉模型看。
+       AI 识图模式全部挂；普通模式只挂题干里像是有图的题（提到图/figure/graph/table 等）。 */
+    const pageUrl = new Map(thumbs.map(t => [t.index, t.url]));
+    const NEED_FIG = /图|figure|diagram|graph|shown|illustrat|table|chart|下图|上图|如图|figure out/i;
+    let figCount = 0;
+    for (const q of res.questions) {
+      const hay = `${q.stem || ''} ${q.section || ''}`;
+      if (S.cfg.vision || NEED_FIG.test(hay)) {
+        const u = pageUrl.get(q.page);
+        if (u) { q.page_img = u; figCount++; }
+      }
+    }
+    if (figCount) log(`已给 ${figCount} 道题附上原页图，解题时会让模型看图作答`);
+
     for (const p of pageImgs) { p.canvas.width = 0; p.canvas.height = 0; }   // 主动释放
     canvasByIdx.clear();
     pageImgs.length = 0;

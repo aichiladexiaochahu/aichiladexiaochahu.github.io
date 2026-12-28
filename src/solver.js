@@ -11,7 +11,7 @@
  * split_sentences 改用哨兵字符实现，与 Python 的 re.split 结果等价。
  */
 
-import { apiHeaders } from './proxy.js?b=m';
+import { apiHeaders } from './proxy.js?b=n';
 
 const STOP_EN = new Set(`a an the and or but if then than that this these those of to in on at by for
 with about against between into through during before after above below up down out off over
@@ -156,7 +156,8 @@ const SOLVE_SYSTEM = `你是一位经验丰富的中国中学全科教师，正�
    - 解答题/作文写完整作答过程与最终结果，可用 Markdown；
    - 听力题若无录音原文依据，answer 填 ""，并在 explanation 说明「缺少听力原文，无法确定」。
 4. explanation 用中文，说清「为什么选它」以及「其他选项为什么错」，理科题给出完整推导步骤，公式用 LaTeX 的 $...$ 包裹。
-5. 题目信息不足（图片缺失、材料被截断）时，confidence 给低分并在 explanation 指出缺什么，不要编造。`;
+5. 题目信息不足（图片缺失、材料被截断）时，confidence 给低分并在 explanation 指出缺什么，不要编造。
+6. 若附图里包含原卷页面（几何图形、函数图像、表格、示意图），请结合图片作答；图形题要在 explanation 里写出从图中读到的条件（如边长、角度、坐标）。`;
 
 /* 双模型交叉校验：主模型作答后，用校验模型审阅，降低单模型幻觉。
  * 只校验「大模型 / 本地推断」出来的答案（answer_source 为 llm 或 local），
@@ -249,9 +250,18 @@ export async function llmSolve(questions, cfg, batch = 6, onStatus) {
     const part = sorted.slice(i, i + size);
     onStatus?.(`大模型作答 ${i + 1}-${i + part.length} / ${sorted.length}`);
     try {
+      /* 带图作答：几何图形、函数图像、表格这些读不出文字，把原卷页面图一起发给视觉模型看 */
+      const imgs = [...new Set(part.map(q => q.page_img).filter(Boolean))].slice(0, 3);
+      const payload = JSON.stringify({ questions: part.map(pack) });
+      const userMsg = imgs.length
+        ? { role: 'user', content: [
+            { type: 'text', text: payload + '\n\n附图是这些题目所在的原卷页面（按顺序给出）：遇到几何图形、函数图像、表格、看图题，请直接看图作答。' },
+            ...imgs.map(u => ({ type: 'image_url', image_url: { url: u } })),
+          ] }
+        : { role: 'user', content: payload };
       const raw = await chat(cfg, [
         { role: 'system', content: SOLVE_SYSTEM },
-        { role: 'user', content: JSON.stringify({ questions: part.map(pack) }) },
+        userMsg,
       ]);
       const parsed = parseJsonLoose(raw);
       const results = parsed?.results || parsed?.data || [];
