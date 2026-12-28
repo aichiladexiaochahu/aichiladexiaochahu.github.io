@@ -4,15 +4,15 @@
  * 所以每页 OCR 完成后立刻把画布转成压缩 JPEG dataURL（用于「原图」页与原题截图），
  * 然后释放原始画布引用，让 GC 能回收。
  */
-import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=o';
-import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=o';
+import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=p';
+import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=p';
 import {
   alignToQuestions, detectGroups, segmentsToSrt, segmentsFromText,
   transcribeBrowser, transcribeApi, decodeAudioTo16k,
-} from './listening.js?b=o';
-import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr } from './solver.js?b=o';
-import * as EXP from './export.js?b=o';
-import { PROXY, apiHeaders } from './proxy.js?b=o';
+} from './listening.js?b=p';
+import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr } from './solver.js?b=p';
+import * as EXP from './export.js?b=p';
+import { PROXY, apiHeaders } from './proxy.js?b=p';
 
 /* ------------------------------------------------------------ 状态 */
 const S = {
@@ -520,7 +520,7 @@ function renderQ(q) {
     for (const o of q.options) {
       const li = document.createElement('li');
       if (q.answer === o.key) li.classList.add('hit');
-      li.innerHTML = `<b>${esc(o.key)}.</b> ${esc(o.text)}`;
+      li.innerHTML = `<b>${esc(o.key)}.</b> ${mathHtml(o.text)}`;
       ul.appendChild(li);
     }
     const w = document.createElement('div'); w.className = 'qsec';
@@ -540,7 +540,7 @@ function renderQ(q) {
   }
   if (q.answer) {
     const a = document.createElement('div'); a.className = 'ans-line';
-    a.innerHTML = `<b>${esc(q.answer)}</b> <span style="color:#888;font-size:11.5px">${esc(srcName(q.answer_source))}</span>`;
+    a.innerHTML = `<b>${mathHtml(q.answer)}</b> <span style="color:#888;font-size:11.5px">${esc(srcName(q.answer_source))}</span>`;
     parts.push(a);
   }
   if (q.verified === 'confirmed') {
@@ -565,10 +565,10 @@ function renderQ(q) {
   return item;
 }
 
-function sec(label, text) {
+function sec(label, text, useMath = true) {
   const w = document.createElement('div');
   w.className = 'qsec';
-  w.innerHTML = `<div class="lbl">${esc(label)}</div><div class="val">${esc(text)}</div>`;
+  w.innerHTML = `<div class="lbl">${esc(label)}</div><div class="val">${useMath ? mathHtml(text) : esc(text)}</div>`;
   return w;
 }
 
@@ -675,6 +675,26 @@ function doExport(kind) {
 function esc(s) {
   return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
+/* 数学公式渲染：有 KaTeX 就排成真正数学公式，没加载到就把 LaTeX 转成 Unicode 符号文本 */
+function mathHtml(raw) {
+  let s = esc(raw);
+  const conv = (texEsc, display) => {
+    const tex = texEsc.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+    if (window.katex) {
+      try {
+        return window.katex.renderToString(tex, { displayMode: display, throwOnError: false, strict: 'ignore' });
+      } catch (_) { /* 落到下面 */ }
+    }
+    return `<span class="mathfallback">${esc(EXP.latexToUnicode(tex))}</span>`;
+  };
+  s = s.replace(/\$\$([\s\S]+?)\$\$/g, (m, t) => conv(t, true));
+  s = s.replace(/\\\[([\s\S]+?)\\\]/g, (m, t) => conv(t, true));
+  s = s.replace(/\\\(([\s\S]+?)\\\)/g, (m, t) => conv(t, false));
+  s = s.replace(/\$([^$\n]+?)\$/g, (m, t) => conv(t, false));
+  return s;
+}
+
 function firstLine(s) { return String(s || '').split('\n')[0].slice(0, 46); }
 function srcName(s) {
   return { printed: '卷面已印', answer_key: '卷面参考答案', llm: '大模型', local: '本地推断', manual: '手动填写' }[s] || s || '';

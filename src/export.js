@@ -6,7 +6,7 @@
  * 文字内容始终完整；需要带图的完整版走「打印 → 存为 PDF」，那条路图片一定在。
  */
 
-import { TYPE_BY_NAME } from './segment.js?b=o';
+import { TYPE_BY_NAME } from './segment.js?b=p';
 
 function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -25,6 +25,74 @@ export function download(blob, filename) {
 function safeName(title) {
   const t = String(title || '试卷解析').replace(/[\\/:*?"<>|\r\n]+/g, '_').slice(0, 60);
   return t || '试卷解析';
+}
+
+
+/* ------------------------------------------------------------ LaTeX → Unicode 纯文本
+   导出 Word 用不了 LaTeX 公式，这里把常见数学命令转成人能读的特殊符号：
+   \frac{a}{b} → (a)/(b)，\sqrt{x} → √(x)，^\circ → °，\alpha → α …… */
+const GREEK = {
+  alpha:'α', beta:'β', gamma:'γ', delta:'δ', epsilon:'ε', varepsilon:'ε', zeta:'ζ', eta:'η',
+  theta:'θ', vartheta:'ϑ', iota:'ι', kappa:'κ', lambda:'λ', mu:'μ', nu:'ν', xi:'ξ', omicron:'ο',
+  pi:'π', rho:'ρ', sigma:'σ', tau:'τ', upsilon:'υ', phi:'φ', varphi:'φ', chi:'χ', psi:'ψ', omega:'ω',
+  Gamma:'Γ', Delta:'Δ', Theta:'Θ', Lambda:'Λ', Xi:'Ξ', Pi:'Π', Sigma:'Σ', Phi:'Φ', Psi:'Ψ', Omega:'Ω',
+};
+const SYM = {
+  times:'×', div:'÷', cdot:'·', pm:'±', mp:'∓', le:'≤', leq:'≤', ge:'≥', geq:'≥', ne:'≠', neq:'≠',
+  approx:'≈', equiv:'≡', propto:'∝', infty:'∞', angle:'∠', perp:'⊥', parallel:'∥', triangle:'△',
+  because:'∵', therefore:'∴', in:'∈', notin:'∉', subset:'⊂', subseteq:'⊆', supset:'⊃', cup:'∪',
+  cap:'∩', emptyset:'∅', to:'→', rightarrow:'→', leftarrow:'←', Rightarrow:'⇒', Leftarrow:'⇐',
+  Leftrightarrow:'⇔', leftrightarrow:'↔', sim:'∽', cong:'≌', circ:'∘', degree:'°', prime:'′',
+  ldots:'…', cdots:'⋯', dots:'…', quad:' ', qquad:'  ', sum:'∑', prod:'∏', int:'∫', partial:'∂',
+  nabla:'∇', forall:'∀', exists:'∃', neg:'¬', land:'∧', lor:'∨', sqrt:'√',
+};
+const SUP = { '0':'⁰','1':'¹','2':'²','3':'³','4':'⁴','5':'⁵','6':'⁶','7':'⁷','8':'⁸','9':'⁹',
+  '+':'⁺','-':'⁻','=':'⁼','(':'⁽',')':'⁾','n':'ⁿ','i':'ⁱ','x':'ˣ','a':'ᵃ','b':'ᵇ','c':'ᶜ','k':'ᵏ','m':'ᵐ','t':'ᵗ' };
+const SUB = { '0':'₀','1':'₁','2':'₂','3':'₃','4':'₄','5':'₅','6':'₆','7':'₇','8':'₈','9':'₉',
+  '+':'₊','-':'₋','=':'₌','(':'₍',')':'₎','n':'ₙ','i':'ᵢ','j':'ⱼ','k':'ₖ','m':'ₘ','x':'ₓ','a':'ₐ','e':'ₑ','o':'ₒ','p':'ₚ','t':'ₜ','r':'ᵣ','s':'ₛ','u':'ᵤ','v':'ᵥ' };
+
+function toSup(s) { const t = String(s).replace(/\s+/g, ''); return [...t].every(ch => SUP[ch]) ? [...t].map(ch => SUP[ch]).join('') : '^(' + t + ')'; }
+function toSub(s) { const t = String(s).replace(/\s+/g, ''); return [...t].every(ch => SUB[ch]) ? [...t].map(ch => SUB[ch]).join('') : '_(' + t + ')'; }
+
+export function latexToUnicode(input) {
+  let s = String(input ?? '');
+  if (!s) return '';
+  /* 去定界符 */
+  s = s.replace(/\$\$?/g, '').replace(/\\\[|\\\]|\\\(|\\\)/g, '');
+  /* 反复处理 \frac / \sqrt / \text / \left \right 等嵌套 */
+  for (let round = 0; round < 4; round++) {
+    s = s.replace(/\\d?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, (m, a, b) => `${a}/${b}`);
+    /* LaTeX 简写：\frac12 → 1/2，\frac9{16} → 9/16 */
+    s = s.replace(/\\d?frac\s*([0-9A-Za-z])\s*\{([^{}]*)\}/g, (m, a, b) => `${a}/${b}`);
+    s = s.replace(/\\d?frac\s*\{([^{}]*)\}\s*([0-9A-Za-z])/g, (m, a, b) => `${a}/${b}`);
+    s = s.replace(/\\d?frac\s*([0-9A-Za-z])\s*([0-9A-Za-z])/g, (m, a, b) => `${a}/${b}`);
+    s = s.replace(/\\d?frac\s*\{([^{}]*)\}/g, (m, a) => `(${a})`);
+    s = s.replace(/\\sqrt\s*\[([^\]]+)\]\s*\{([^{}]*)\}/g, (m, n, a) => `${toSup(n)}√(${a})`);
+    s = s.replace(/\\sqrt\s*\{([^{}]*)\}/g, (m, a) => `√(${a})`);
+    s = s.replace(/\\(?:text|mathrm|mathbf|mathbb|mathcal|operatorname|boldsymbol)\s*\{([^{}]*)\}/g, '$1');
+    s = s.replace(/\\left\s*([([{|]|\\[{}])/g, (m, c) => (c === '\\{' ? '{' : c));
+    s = s.replace(/\\right\s*([)\]} |.]|\\[{}])/g, (m, c) => (c === '\\}' ? '}' : c));
+  }
+  /* 上标 ^{\circ} → °，^{2} → ²，_{2} → ₂ */
+  s = s.replace(/\^\s*\{?\s*\\circ\s*\}?/g, '°');
+  s = s.replace(/\^\s*\{([^{}]*)\}/g, (m, a) => (a.trim() === '\\circ' ? '°' : toSup(a)));
+  s = s.replace(/\^\\circ/g, '°');
+  s = s.replace(/\^\s*([0-9a-zA-Z+\-])/g, (m, a) => SUP[a] || ('^' + a));
+  s = s.replace(/_\s*\{([^{}]*)\}/g, (m, a) => toSub(a));
+  s = s.replace(/_\s*([0-9a-zA-Z+\-])/g, (m, a) => SUB[a] || ('_' + a));
+  /* 希腊字母与常见符号 */
+  s = s.replace(/\\([A-Za-z]+)/g, (m, cmd) => {
+    if (GREEK[cmd]) return GREEK[cmd];
+    if (SYM[cmd] !== undefined) return SYM[cmd];
+    if (/^(sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|log|ln|lg|lim|max|min|gcd|mod|deg|exp)$/.test(cmd)) return cmd;
+    if (/^(quad|qquad|,|;|:|!| )$/.test(cmd)) return ' ';
+    return cmd;                       // 不认识的命令去掉反斜杠，留个词
+  });
+  /* 转义大括号、分隔符 */
+  s = s.replace(/\\\{/g, '{').replace(/\\\}/g, '}').replace(/\\,|\\;|\\!|\\:/g, ' ').replace(/\\\\/g, ' ');
+  s = s.replace(/\s{2,}/g, ' ');
+  s = s.replace(/\(\s+/g, '(').replace(/\s+\)/g, ')');
+  return s.trim();
 }
 
 /* ------------------------------------------------------------ Markdown */
@@ -87,10 +155,10 @@ export function toDocHtml(result, { blank = false } = {}) {
     if (q.crop && !blank) {
       body.push(`<p><img src="${q.crop}" width="520" style="border:1px solid #ddd"></p>`);
     }
-    if (q.passage) body.push(`<p style="color:#444;font-size:10pt;background:#f7f7f7;padding:6pt">${nl2br(q.passage)}</p>`);
-    if (q.stem) body.push(`<p style="font-size:11pt">${nl2br(q.stem)}</p>`);
+    if (q.passage) body.push(`<p style="color:#444;font-size:10pt;background:#f7f7f7;padding:6pt">${nl2br(latexToUnicode(q.passage))}</p>`);
+    if (q.stem) body.push(`<p style="font-size:11pt">${nl2br(latexToUnicode(q.stem))}</p>`);
     for (const o of q.options || []) {
-      body.push(`<p style="margin:2pt 0 2pt 18pt;font-size:11pt"><b>${esc(o.key)}.</b> ${esc(o.text)}</p>`);
+      body.push(`<p style="margin:2pt 0 2pt 18pt;font-size:11pt"><b>${esc(o.key)}.</b> ${esc(latexToUnicode(o.text))}</p>`);
     }
     if (q.transcript) {
       body.push(`<p style="font-size:9.5pt;color:#2b6cb0;background:#f0f6ff;padding:6pt"><b>听力原文：</b>${nl2br(q.transcript)}</p>`);
@@ -105,11 +173,11 @@ export function toDocHtml(result, { blank = false } = {}) {
       }
     } else {
       if (q.answer) {
-        body.push(`<p style="font-size:11pt"><b style="color:#c92a2a">【答案】${esc(q.answer)}</b> <span style="color:#999;font-size:9pt">${esc(sourceName(q.answer_source))}</span></p>`);
+        body.push(`<p style="font-size:11pt"><b style="color:#c92a2a">【答案】${esc(latexToUnicode(q.answer))}</b> <span style="color:#999;font-size:9pt">${esc(sourceName(q.answer_source))}</span></p>`);
       } else if (q.needs_llm) {
         body.push(`<p style="font-size:9.5pt;color:#e67700">未作答（本地引擎不作推断，配置大模型 Key 后可一键补全）</p>`);
       }
-      if (q.explanation) body.push(`<p style="font-size:10pt;color:#333"><b>解析：</b>${nl2br(q.explanation)}</p>`);
+      if (q.explanation) body.push(`<p style="font-size:10pt;color:#333"><b>解析：</b>${nl2br(latexToUnicode(q.explanation))}</p>`);
       if (q.note) body.push(`<p style="font-size:9pt;color:#e67700">⚠ ${esc(q.note)}</p>`);
     }
   }
@@ -196,13 +264,19 @@ export function printResult(result) {
   w.document.write(`<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(result.title)}</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
 <style>
 body{font-family:"宋体",SimSun,serif;font-size:12pt;line-height:1.65;margin:20px;color:#111}
 img{max-width:100%;height:auto}
 h1{font-size:19pt;text-align:center} h2{font-size:13.5pt}
+.katex-display{overflow-x:auto}
 @page{margin:1.6cm}
-</style></head><body>${html.replace(/^[\s\S]*?<body>/, '').replace(/<\/body>[\s\S]*$/, '')}
-<script>window.onload=function(){setTimeout(function(){window.print()},400)}</script>
+</style>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false},{left:'\\[',right:'\\]',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+</head><body>${html.replace(/^[\s\S]*?<body>/, '').replace(/<\/body>[\s\S]*$/, '')}
+<script>window.onload=function(){setTimeout(function(){window.print()},600)}</script>
 </body></html>`);
   w.document.close();
 }
