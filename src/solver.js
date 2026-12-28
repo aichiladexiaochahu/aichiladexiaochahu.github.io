@@ -11,7 +11,7 @@
  * split_sentences 改用哨兵字符实现，与 Python 的 re.split 结果等价。
  */
 
-import { apiHeaders } from './proxy.js?b=n';
+import { apiHeaders } from './proxy.js?b=o';
 
 const STOP_EN = new Set(`a an the and or but if then than that this these those of to in on at by for
 with about against between into through during before after above below up down out off over
@@ -250,19 +250,7 @@ export async function llmSolve(questions, cfg, batch = 6, onStatus) {
     const part = sorted.slice(i, i + size);
     onStatus?.(`大模型作答 ${i + 1}-${i + part.length} / ${sorted.length}`);
     try {
-      /* 带图作答：几何图形、函数图像、表格这些读不出文字，把原卷页面图一起发给视觉模型看 */
-      const imgs = [...new Set(part.map(q => q.page_img).filter(Boolean))].slice(0, 3);
-      const payload = JSON.stringify({ questions: part.map(pack) });
-      const userMsg = imgs.length
-        ? { role: 'user', content: [
-            { type: 'text', text: payload + '\n\n附图是这些题目所在的原卷页面（按顺序给出）：遇到几何图形、函数图像、表格、看图题，请直接看图作答。' },
-            ...imgs.map(u => ({ type: 'image_url', image_url: { url: u } })),
-          ] }
-        : { role: 'user', content: payload };
-      const raw = await chat(cfg, [
-        { role: 'system', content: SOLVE_SYSTEM },
-        userMsg,
-      ]);
+      const raw = await chat(cfg, buildSolveMessages(part));
       const parsed = parseJsonLoose(raw);
       const results = parsed?.results || parsed?.data || [];
       if (!results.length) throw new Error('模型返回的内容不是合法 JSON（可能被截断）');
@@ -288,6 +276,87 @@ export async function llmSolve(questions, cfg, batch = 6, onStatus) {
       stats.failed += 1;
       onStatus?.(`⚠ 第 ${part[0]?.number} 题作答失败：${e.message}`);
       i += 1;
+    }
+  }
+  return stats;
+}
+
+
+/* 组装「带图作答」的 messages：几何图形、函数图像、表格这些读不出文字，把原卷页面图一起发给视觉模型看 */
+function buildSolveMessages(part) {
+  const imgs = [...new Set(part.map(q => q.page_img).filter(Boolean))].slice(0, 3);
+  const payload = JSON.stringify({ questions: part.map(pack) });
+  const userMsg = imgs.length
+    ? { role: 'user', content: [
+        { type: 'text', text: payload + '\n\n附图是这些题目所在的原卷页面（按顺序给出）：遇到几何图形、函数图像、表格、看图题，请直接看图作答。' },
+        ...imgs.map(u => ({ type: 'image_url', image_url: { url: u } })),
+      ] }
+    : { role: 'user', content: payload };
+  return [{ role: 'system', content: SOLVE_SYSTEM }, userMsg];
+}
+
+function buildVerifyMessages(part) {
+  return [
+    { role: 'system', content: VERIFY_SYSTEM },
+    { role: 'user', content: JSON.stringify({ questions: part.map(q => ({
+      ...pack(q),
+      candidate_answer: String(q._candAnswer || q.answer || ''),
+      candidate_explanation: String(q.explanation || '').slice(0, 3000),
+    })) }) },
+  ];
+}
+
+/* 单题重试：首轮批量里没拿到答案的题，逐题单独再发给大模型，拿到答案后再复核；
+   连续 maxTry 次仍失败就明确标记为「未解答」，不再空着。 */
+export async function retryUnsolved(questions, cfg, { maxTry = 3, onStatus } = {}) {
+  const todo = questions.filter(q => q.qtype !== 'essay' && !String(q.answer || '').trim()
+    && !(q.qtype === 'listening' && !q.transcript));
+  const stats = { tried: 0, rescued: 0, gaveUp: 0 };
+  if (!todo.length || !cfg?.apiKey) return stats;
+  for (let i = 0; i < todo.length; i++) {
+    const q = todo[i];
+    stats.tried++;
+    onStatus?.(`单题重试 ${i + 1}/${todo.length}（第 ${q.number} 题）`);
+    let got = false;
+    for (let k = 0; k < maxTry && !got; k++) {
+      try {
+        const raw = await chat(cfg, buildSolveMessages([q]));
+        const parsed = parseJsonLoose(raw);
+        const rs = parsed?.results || parsed?.data || [];
+        const r = rs.find(x => String(x.number) === String(q.number)) || rs[0];
+        let ans = r && r.answer !== undefined ? String(r.answer).trim() : '';
+        if (!ans) throw new Error('模型没给出有效答案');
+        let expl = String(r?.explanation || q.explanation || '');
+        /* 复核：同一模型（若配了校验模型则用校验模型）再确认一遍 */
+        try {
+          const vc = { ...cfg, model: cfg.verifyModel || cfg.model };
+          const vraw = await chat(vc, buildVerifyMessages([{ ...q, _candAnswer: ans, explanation: expl }]));
+          const vp = parseJsonLoose(vraw);
+          const vr = (vp?.results || vp?.data || [])[0];
+          if (vr) {
+            if (String(vr.verdict || '').toLowerCase() === 'wrong' && String(vr.correct_answer || '').trim()) {
+              ans = String(vr.correct_answer).trim();
+            }
+            if (vr.explanation) expl += '\n【复核】' + String(vr.explanation);
+          }
+        } catch (_) { /* 复核失败不推翻已得答案 */ }
+        q.answer = ans;
+        q.answer_source = 'llm';
+        q.needs_llm = false;
+        q.retry_ok = true;
+        if (expl) q.explanation = expl;
+        got = true;
+        stats.rescued++;
+      } catch (e) {
+        onStatus?.(`⚠ 第 ${q.number} 题第 ${k + 1} 次重试失败：${e.message}`);
+      }
+    }
+    if (!got) {
+      q.needs_llm = false;
+      q.unanswered = true;
+      q.explanation = (q.explanation ? q.explanation + '\n' : '')
+        + `（已连续 ${maxTry} 次提交大模型仍未得到有效答案，标记为未解答）`;
+      stats.gaveUp++;
     }
   }
   return stats;

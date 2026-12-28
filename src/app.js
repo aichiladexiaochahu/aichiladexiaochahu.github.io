@@ -4,15 +4,15 @@
  * 所以每页 OCR 完成后立刻把画布转成压缩 JPEG dataURL（用于「原图」页与原题截图），
  * 然后释放原始画布引用，让 GC 能回收。
  */
-import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=n';
-import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=n';
+import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=o';
+import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=o';
 import {
   alignToQuestions, detectGroups, segmentsToSrt, segmentsFromText,
   transcribeBrowser, transcribeApi, decodeAudioTo16k,
-} from './listening.js?b=n';
-import { localSolve, llmSolve, verifySolve, visionOcr } from './solver.js?b=n';
-import * as EXP from './export.js?b=n';
-import { PROXY, apiHeaders } from './proxy.js?b=n';
+} from './listening.js?b=o';
+import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr } from './solver.js?b=o';
+import * as EXP from './export.js?b=o';
+import { PROXY, apiHeaders } from './proxy.js?b=o';
 
 /* ------------------------------------------------------------ 状态 */
 const S = {
@@ -368,6 +368,20 @@ async function run() {
       stage(`用大模型补全 ${stats.need_llm} 道题…`, 93);
       try { llmStats = await llmSolve(res.questions, S.cfg, 6, m => stage(m, undefined)); }
       catch (e) { log('⚠ 大模型作答失败：' + e.message); }
+    }
+
+    /* ---- 6.2 单题重试：首轮没答出来的题逐题再问一次大模型并复核，连续失败就标未解答 ---- */
+    if (hasKey() && res.questions.some(q => q.qtype !== 'essay'
+        && !(q.qtype === 'listening' && !q.transcript)
+        && !String(q.answer || '').trim())) {
+      stage('单题重试没答出来的题目…', 95);
+      try {
+        const rt = await retryUnsolved(res.questions, S.cfg, { maxTry: 3, onStatus: m => stage(m, undefined) });
+        if (rt.tried) {
+          log(`单题重试：尝试 ${rt.tried} 题，补答 ${rt.rescued} 题，标记未解答 ${rt.gaveUp} 题`);
+          llmStats.retry = rt;
+        }
+      } catch (e) { log('⚠ 单题重试失败：' + e.message); }
     }
 
     /* ---- 6.5 双模型交叉校验（可选） ---- */
