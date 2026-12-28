@@ -27,15 +27,17 @@ const $$ = s => [...document.querySelectorAll(s)];
    注意：Agent Plan 专属 Key（非 sk- 开头）必须配 /api/plan/v3，
    与方舟普通 Key 的 /api/v3 不通用，混用会 401。 */
 const PRESETS = {
-  ark:       { base: 'https://ark.cn-beijing.volces.com/api/v3',
-               model: 'doubao-seed-1-6-250615', asr: 'doubao-seed-asr-250815', asrPath: '/audio/transcriptions' },
+  /* 火山方舟豆包：新用户送 50 万 tokens 免费额度，走网页代理（直连有 CORS） */
+  ark:       { base: PROXY.base,
+               model: 'doubao-seed-2-1-pro-260915', upstream: 'ark',
+               asr: 'doubao-seed-asr-250815', asrPath: '/audio/transcriptions' },
   plan:      { base: 'https://ark.cn-beijing.volces.com/api/plan/v3',
                model: 'ark-code-latest', asr: '', asrPath: '' },
   openai:    { base: 'https://api.openai.com/v1', model: 'gpt-4o-mini',
                asr: 'whisper-1', asrPath: '/audio/transcriptions' },
   /* DeepSeek 走网页代理：官方直连有 CORS，会被浏览器拦（Load failed）。
      这个预设自动填代理地址，你只需填自己的 DeepSeek Key。 */
-  deepseek:  { base: PROXY.base, model: 'deepseek-flash', asr: '', asrPath: '' },
+  deepseek:  { base: PROXY.base, model: 'deepseek-flash', upstream: 'deepseek', asr: '', asrPath: '' },
   zhipu:     { base: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', asr: '', asrPath: '' },
   silicon:   { base: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', asr: '', asrPath: '' },
   dashscope: { base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', asr: '', asrPath: '' },
@@ -46,8 +48,8 @@ const PRESETS = {
 
 function loadCfg() {
   const d = { baseUrl: PROXY.base,
-              model: 'deepseek-flash', asrModel: '', asrPath: '', provider: 'deepseek',
-              apiKey: '', boost: true, langs: 'chi_sim+eng',
+              model: 'doubao-seed-2-1-pro-260915', asrModel: '', asrPath: '', provider: 'ark',
+              upstream: 'ark', apiKey: '', boost: true, langs: 'chi_sim+eng',
               whisper: 'Xenova/whisper-tiny', mirror: true };
   try { Object.assign(d, JSON.parse(localStorage.getItem('ps_cfg') || '{}')); } catch { /* ignore */ }
   return d;
@@ -660,6 +662,7 @@ function bind() {
     S.cfg.asrModel = $('#cfgAsr').value.trim();
     S.cfg.asrPath = $('#cfgAsrPath').value.trim() || '/audio/transcriptions';
     S.cfg.provider = $('#cfgPreset').value;
+    S.cfg.upstream = PRESETS[S.cfg.provider]?.upstream || '';
     S.cfg.apiKey = $('#cfgKey').value.trim();
     S.cfg.boost = $('#optBoost').checked;
     S.cfg.langs = $('#optLangs').value;
