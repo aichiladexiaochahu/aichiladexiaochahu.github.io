@@ -4,15 +4,15 @@
  * 所以每页 OCR 完成后立刻把画布转成压缩 JPEG dataURL（用于「原图」页与原题截图），
  * 然后释放原始画布引用，让 GC 能回收。
  */
-import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=l';
-import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=l';
+import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=m';
+import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=m';
 import {
   alignToQuestions, detectGroups, segmentsToSrt, segmentsFromText,
   transcribeBrowser, transcribeApi, decodeAudioTo16k,
-} from './listening.js?b=l';
-import { localSolve, llmSolve, verifySolve } from './solver.js?b=l';
-import * as EXP from './export.js?b=l';
-import { PROXY, apiHeaders } from './proxy.js?b=l';
+} from './listening.js?b=m';
+import { localSolve, llmSolve, verifySolve, visionOcr } from './solver.js?b=m';
+import * as EXP from './export.js?b=m';
+import { PROXY, apiHeaders } from './proxy.js?b=m';
 
 /* ------------------------------------------------------------ 状态 */
 const S = {
@@ -49,7 +49,7 @@ const PRESETS = {
 function loadCfg() {
   const d = { baseUrl: PROXY.base + '/api/v3',
               model: 'doubao-seed-2-1-pro-260915', asrModel: '', asrPath: '', provider: 'ark',
-              upstream: 'ark', verifyModel: '', verifyEnabled: false,
+              upstream: 'ark', verifyModel: '', verifyEnabled: false, vision: false,
               apiKey: '', boost: true, langs: 'chi_sim+eng',
               whisper: 'Xenova/whisper-tiny', mirror: true };
   try { Object.assign(d, JSON.parse(localStorage.getItem('ps_cfg') || '{}')); } catch { /* ignore */ }
@@ -168,6 +168,7 @@ function openDrawer() {
   $('#cfgAsrPath').value = S.cfg.asrPath || '/audio/transcriptions';
   $('#cfgVerifyModel').value = S.cfg.verifyModel || '';
   $('#cfgVerify').checked = !!S.cfg.verifyEnabled;
+  $('#cfgVision').checked = !!S.cfg.vision;
   $('#cfgPreset').value = PRESETS[S.cfg.provider] ? S.cfg.provider : '';
   $('#optBoost').checked = S.cfg.boost; $('#optLangs').value = S.cfg.langs;
   $('#optWhisper').value = S.cfg.whisper; $('#optMirror').checked = S.cfg.mirror;
@@ -215,9 +216,15 @@ async function run() {
       checkAbort();
       const f = S.papers[i];
       stage(`读取 ${f.name}（${fmtSize(f.size)}）`, 6 + 40 * (i / S.papers.length));
+      let visFn = null;
+      if (S.cfg.vision) {
+        if (hasKey()) visFn = (dataUrl) => visionOcr(dataUrl, S.cfg);
+        else log('⚠ 已勾选「AI 识图」但还没填 API Key，本页改用本地 OCR');
+      }
       const got = await ingestFile(f, {
-        langs: S.cfg.langs, englishBoost: S.cfg.boost,
+        langs: S.cfg.langs, englishBoost: S.cfg.boost, visionOcr: visFn,
       }, m => stage(m, undefined), undefined);
+      if (visFn) log(`已用 AI 识图识别 ${f.name}（${got.length} 页）`);
 
       for (const p of got) {
         checkAbort();
@@ -719,6 +726,7 @@ function bind() {
     S.cfg.apiKey = $('#cfgKey').value.trim();
     S.cfg.verifyModel = $('#cfgVerifyModel').value.trim();
     S.cfg.verifyEnabled = $('#cfgVerify').checked;
+    S.cfg.vision = $('#cfgVision').checked;
     S.cfg.boost = $('#optBoost').checked;
     S.cfg.langs = $('#optLangs').value;
     S.cfg.whisper = $('#optWhisper').value;

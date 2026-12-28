@@ -11,7 +11,7 @@
  * split_sentences 改用哨兵字符实现，与 Python 的 re.split 结果等价。
  */
 
-import { apiHeaders } from './proxy.js?b=l';
+import { apiHeaders } from './proxy.js?b=m';
 
 const STOP_EN = new Set(`a an the and or but if then than that this these those of to in on at by for
 with about against between into through during before after above below up down out off over
@@ -205,6 +205,34 @@ async function chat(cfg, messages, onStatus) {
     body: JSON.stringify(body),
   });
   if (!r.ok) throw new Error(`大模型接口 ${r.status}: ${(await r.text()).slice(0, 300)}`);
+  const j = await r.json();
+  return j.choices?.[0]?.message?.content || '';
+}
+
+
+/* AI 识图：把一页试卷图片交给多模态大模型转成纯文本，用于手写体 / 拍照卷。
+   走的是当前配置的对话接口（方舟 2.1-pro 等支持图片输入），会消耗 token。 */
+const VISION_PROMPT = `你是 OCR 引擎。请把图片里的试卷内容完整转写为纯文本，只输出文本本身，不要任何解释、不要 Markdown 代码围栏：
+- 每行输出页面中的一行文字，保持原有换行与阅读顺序；
+- 题号写在行首，如 "1. "、"21. "；选项 A. B. C. D. 各占一行；
+- 手写文字也要识别；数学公式用普通文本（如 x^2、a/b）；
+- 看不清的字用 □ 代替，不要编造；
+- 忽略水印、页码、装订线等无关内容。`;
+
+export async function visionOcr(dataUrl, cfg) {
+  const url = (cfg.baseUrl || 'https://ark.cn-beijing.volces.com/api/v3').replace(/\/$/, '') + '/chat/completions';
+  const body = {
+    model: cfg.model || 'doubao-seed-2-1-pro-260915',
+    temperature: 0,
+    thinking: { type: 'disabled' },
+    max_tokens: 6000,
+    messages: [{ role: 'user', content: [
+      { type: 'text', text: VISION_PROMPT },
+      { type: 'image_url', image_url: { url: dataUrl } },
+    ] }],
+  };
+  const r = await fetch(url, { method: 'POST', headers: apiHeaders(cfg), body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`AI 识图接口 ${r.status}: ${(await r.text()).slice(0, 200)}`);
   const j = await r.json();
   return j.choices?.[0]?.message?.content || '';
 }

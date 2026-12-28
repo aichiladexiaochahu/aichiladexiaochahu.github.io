@@ -287,6 +287,26 @@ async function fileToCanvas(file) {
 
 /* 单个文件的完整摄取。返回 {index, lines, text, canvas, width, height, source}
    source: 'pdf_layer' | 'tesseract' | 'tesseract+boost' */
+
+/* ---- AI 识图（大模型视觉 OCR）：用于手写体 / tesseract 识别不出的拍照卷 ---- */
+function canvasToDataUrl(cv, maxW = 1400) {
+  const k = Math.min(1, maxW / cv.width);
+  const c = document.createElement('canvas');
+  c.width = Math.round(cv.width * k);
+  c.height = Math.round(cv.height * k);
+  c.getContext('2d').drawImage(cv, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.82);
+}
+
+/* 大模型返回的纯文本 → 伪行对象。
+   w=0 是故意的：算 bbox 时会跳过这些行，不裁原题截图（没有真实坐标，裁了也是错的），
+   但切题、作答、导出文字全部照常工作。 */
+function visionLines(text) {
+  const rows = String(text || '').replace(/^```[a-z]*\s*$/gim, '').split('\n')
+    .map(s => s.trim()).filter(Boolean);
+  return rows.map((t, i) => ({ text: t, left: 0, top: i * 36, right: 0, bottom: i * 36 + 28, w: 0, h: 28, conf: 99 }));
+}
+
 export async function ingestFile(file, opts = {}, onStatus) {
   const { langs = 'chi_sim+eng', englishBoost = true, pageRange } = opts;
   const isPdf = /\.pdf$/i.test(file.name || '') || file.type === 'application/pdf';
@@ -320,6 +340,15 @@ export async function ingestFile(file, opts = {}, onStatus) {
       /* 文字层不可用 → 渲染成图走 OCR */
       const canvas = await renderPdfPage(page, viewport);
       const pre = preprocessCanvas(canvas);
+      if (opts.visionOcr) {
+        onStatus?.(`AI 识图（大模型视觉）第 ${p}/${n} 页…`);
+        const txt = await opts.visionOcr(canvasToDataUrl(pre));
+        const vlines = visionLines(txt);
+        cleanLines(vlines);
+        out.push({ index: p, lines: vlines, text: vlines.map(l => l.text).join('\n'),
+                   canvas: pre, width: pre.width, height: pre.height, source: 'vision' });
+        continue;
+      }
       let lines = await recognizeCanvas(pre, langs, onStatus);
       let source = 'tesseract';
       if (englishBoost) {
@@ -338,6 +367,15 @@ export async function ingestFile(file, opts = {}, onStatus) {
   const { canvas } = await fileToCanvas(file);
   onStatus?.('预处理图像…');
   const pre = preprocessCanvas(canvas);
+  if (opts.visionOcr) {
+    onStatus?.('AI 识图（大模型视觉）…');
+    const txt = await opts.visionOcr(canvasToDataUrl(pre));
+    const vlines = visionLines(txt);
+    cleanLines(vlines);
+    out.push({ index: 1, lines: vlines, text: vlines.map(l => l.text).join('\n'),
+               canvas: pre, width: pre.width, height: pre.height, source: 'vision' });
+    return out;
+  }
   onStatus?.('OCR 识别中…');
   let lines = await recognizeCanvas(pre, langs, onStatus);
   let source = 'tesseract';
