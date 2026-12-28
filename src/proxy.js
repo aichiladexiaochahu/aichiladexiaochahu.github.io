@@ -1,0 +1,30 @@
+/* proxy.js — 后端转发代理配置（绕过浏览器 CORS）
+ *
+ * 浏览器直连大模型厂商会被同源策略拦截（Load failed）。
+ * 这里配一个 Tiana 云函数做中间转发：网页把模型 Key 放到
+ * X-DeepSeek-Key 头，Authorization 放函数入口 Token；函数再把
+ * X-DeepSeek-Key 换成上游真正的 Authorization，转给 DeepSeek。
+ */
+export const PROXY = {
+  base: 'https://ep-1trh1g6yd8qbc97pkfrqwe19sm.ep.tianacloud.com',
+  token: 'tia_1RsnhYE68GBhohDeK7S0ieYzUPdBzOKLV0NBFssPIKr8',
+};
+
+/* 当设置里的接口地址正好等于代理地址时，走代理模式 */
+export function isProxy(cfg) {
+  const b = (cfg.baseUrl || '').replace(/\/$/, '');
+  return !!PROXY.base && b === PROXY.base;
+}
+
+/* 构造请求头。contentType 传空字符串时表示 FormData（浏览器自动补边界） */
+export function apiHeaders(cfg, contentType = 'application/json') {
+  const h = {};
+  if (contentType) h['Content-Type'] = contentType;
+  if (isProxy(cfg)) {
+    h['Authorization'] = 'Bearer ' + PROXY.token;
+    if (cfg.apiKey) h['X-DeepSeek-Key'] = cfg.apiKey;
+  } else {
+    h['Authorization'] = 'Bearer ' + (cfg.apiKey || '');
+  }
+  return h;
+}
