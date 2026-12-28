@@ -4,15 +4,15 @@
  * 所以每页 OCR 完成后立刻把画布转成压缩 JPEG dataURL（用于「原图」页与原题截图），
  * 然后释放原始画布引用，让 GC 能回收。
  */
-import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=k';
-import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=k';
+import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=l';
+import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=l';
 import {
   alignToQuestions, detectGroups, segmentsToSrt, segmentsFromText,
   transcribeBrowser, transcribeApi, decodeAudioTo16k,
-} from './listening.js?b=k';
-import { localSolve, llmSolve, verifySolve } from './solver.js?b=k';
-import * as EXP from './export.js?b=k';
-import { PROXY, apiHeaders } from './proxy.js?b=k';
+} from './listening.js?b=l';
+import { localSolve, llmSolve, verifySolve } from './solver.js?b=l';
+import * as EXP from './export.js?b=l';
+import { PROXY, apiHeaders } from './proxy.js?b=l';
 
 /* ------------------------------------------------------------ 状态 */
 const S = {
@@ -176,12 +176,32 @@ function openDrawer() {
 function closeDrawer() { $('#drawer').classList.add('hidden'); }
 
 /* ------------------------------------------------------------ 主流程 */
+/* 屏幕常亮：iPhone 锁屏或切到后台后浏览器会暂停网页脚本（fetch/解码都会断），
+   解析/解题期间用 Wake Lock 阻止自动锁屏；用户手动锁屏或切走仍会被系统暂停。 */
+let _wakeLock = null;
+async function keepAwake() {
+  try {
+    if ('wakeLock' in navigator && !_wakeLock) {
+      _wakeLock = await navigator.wakeLock.request('screen');
+      _wakeLock.addEventListener('release', () => { _wakeLock = null; });
+    }
+  } catch (_) { /* 不支持或被拒就静默 */ }
+}
+function releaseAwake() {
+  try { if (_wakeLock) _wakeLock.release(); } catch (_) {}
+  _wakeLock = null;
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && S.running) keepAwake();
+});
+
 async function run() {
   if (S.running) return;
   S.running = true; S.cancelled = false;
   $('#logBox').textContent = '';
   show('stepProgress');
   stage('准备…', 2);
+  keepAwake();
 
   try {
     /* ---- 1. 摄取 + OCR ---- */
@@ -365,6 +385,7 @@ async function run() {
     if (e?.message !== '已取消') show('stepUpload'); else show('stepUpload');
   } finally {
     S.running = false;
+    releaseAwake();
   }
 }
 
