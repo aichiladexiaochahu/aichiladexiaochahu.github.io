@@ -9,6 +9,8 @@
  * 对齐策略逐条移植自 Python 版 app/pipeline/listening.py，行为保持一致。
  */
 
+import { apiHeaders } from './proxy.js';
+
 const NUM_WORDS = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
   nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14,
@@ -313,7 +315,7 @@ export async function transcribeApi(file, cfg, onStatus) {
   fd.append('model', cfg.asrModel || 'doubao-seed-asr-250815');
   if (cfg.language) fd.append('language', cfg.language);
   fd.append('response_format', 'verbose_json');
-  const r = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${cfg.apiKey}` }, body: fd });
+  const r = await fetch(url, { method: 'POST', headers: apiHeaders(cfg, ''), body: fd });
   if (!r.ok) {
     const code = r.status, body = (await r.text()).slice(0, 300);
     let hint = '';

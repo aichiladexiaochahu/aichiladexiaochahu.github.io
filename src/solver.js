@@ -11,6 +11,8 @@
  * split_sentences 改用哨兵字符实现，与 Python 的 re.split 结果等价。
  */
 
+import { apiHeaders } from './proxy.js';
+
 const STOP_EN = new Set(`a an the and or but if then than that this these those of to in on at by for
 with about against between into through during before after above below up down out off over
 under again further once here there all any both each few more most other some such no nor
@@ -184,7 +186,7 @@ async function chat(cfg, messages, onStatus) {
   const body = { model: cfg.model || 'doubao-seed-1-6-250615', messages, temperature: cfg.temperature ?? 0.2 };
   const r = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
+    headers: apiHeaders(cfg),
     body: JSON.stringify(body),
   });
   if (!r.ok) throw new Error(`大模型接口 ${r.status}: ${(await r.text()).slice(0, 300)}`);
