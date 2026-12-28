@@ -6,7 +6,7 @@
  * 文字内容始终完整；需要带图的完整版走「打印 → 存为 PDF」，那条路图片一定在。
  */
 
-import { TYPE_BY_NAME } from './segment.js';
+import { TYPE_BY_NAME } from './segment.js?b=k';
 
 function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -165,6 +165,26 @@ export function exportSrt(result) {
   if (!result.listening?.segments?.length) return null;
   const name = `${safeName(result.title)}_听力字幕.srt`;
   download(new Blob([result.listening.srt || ''], { type: 'text/plain;charset=utf-8' }), name);
+  return name;
+}
+
+/* 导出听力原文（带时间戳的 txt，方便对照和存档） */
+export function exportListeningText(result) {
+  const L = result.listening;
+  if (!L || (!L.text && !L.segments?.length)) return null;
+  const name = `${safeName(result.title)}_听力原文.txt`;
+  const fmt = v => {
+    const m = Math.floor(v / 60), sec = Math.floor(v % 60);
+    return `${m}:${String(sec).padStart(2, '0')}`;
+  };
+  const lines = [`${result.title || '试卷'} · 听力原文`, ''];
+  if (L.engine) lines.push(`转写引擎：${L.engine}｜时长：${(L.duration || 0).toFixed(1)} 秒`, '');
+  if (L.segments?.length) {
+    for (const seg of L.segments) lines.push(`[${fmt(seg.start || 0)}] ${seg.text}`);
+  } else {
+    lines.push(String(L.text));
+  }
+  download(new Blob([lines.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' }), name);
   return name;
 }
 

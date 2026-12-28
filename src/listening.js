@@ -9,7 +9,7 @@
  * 对齐策略逐条移植自 Python 版 app/pipeline/listening.py，行为保持一致。
  */
 
-import { apiHeaders } from './proxy.js';
+import { apiHeaders } from './proxy.js?b=k';
 
 const NUM_WORDS = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
@@ -301,7 +301,138 @@ async function hasWebGPU() {
   catch { return false; }
 }
 
+/* 把 16k 单声道 Float32 编码成 16bit PCM WAV */
+function encodeWav16k(audio) {
+  const n = audio.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const wr = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  wr(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); wr(8, 'WAVE'); wr(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true); wr(36, 'data'); v.setUint32(40, n * 2, true);
+  let o = 44;
+  for (let i = 0; i < n; i++, o += 2) {
+    let x = Math.max(-1, Math.min(1, audio[i]));
+    v.setInt16(o, x < 0 ? x * 0x8000 : x * 0x7FFF, true);
+  }
+  return new Uint8Array(buf);
+}
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  const STEP = 0x8000;
+  for (let i = 0; i < bytes.length; i += STEP) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + STEP));
+  }
+  return btoa(bin);
+}
+
+/* 火山方舟「音频理解」：把音频塞进 chat/completions 的 input_audio（base64），
+   不是 OpenAI 的 /audio/transcriptions（方舟没有这个路由，会 404）。
+   关键：不要在手机上 decodeAudioData——30 分钟的 mp3 解出来是几百 MB 的 Float32，
+   iOS Safari 直接内存爆掉（表面现象就是 fetch「Load failed」）。
+   所以这里按字节切块，直接上传原始音频片段（mp3 帧流从中间切开也能解码）。 */
+const ARK_AUDIO_CHUNK = 4 * 1024 * 1024;      // 4MB 原始字节 → base64 约 5.3MB
+const ARK_ASR_PROMPT = '你是语音转写引擎。请把音频里的内容逐字转写成文本，保留题号标记（如 Question 1 / Text 1）。不要翻译，不要总结，不要任何解释，只输出转写文本。';
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result).split(',')[1] || '');
+    fr.onerror = () => reject(new Error('读取音频失败'));
+    fr.readAsDataURL(blob);
+  });
+}
+
+function audioFormatOf(name = '', type = '') {
+  const s = (name + ' ' + type).toLowerCase();
+  if (s.includes('wav')) return 'wav';
+  if (s.includes('m4a') || s.includes('mp4')) return 'm4a';
+  if (s.includes('aac')) return 'aac';
+  if (s.includes('mp3') || s.includes('mpeg')) return 'mp3';
+  if (s.includes('ogg')) return 'ogg';
+  return 'mp3';
+}
+
+function probeAudioDuration(file) {
+  return new Promise(resolve => {
+    try {
+      const url = URL.createObjectURL(file);
+      const a = new Audio();
+      a.preload = 'metadata';
+      a.onloadedmetadata = () => { const d = Number(a.duration) || 0; URL.revokeObjectURL(url); resolve(d); };
+      a.onerror = () => { URL.revokeObjectURL(url); resolve(0); };
+      a.src = url;
+      setTimeout(() => resolve(0), 5000);
+    } catch { resolve(0); }
+  });
+}
+
+async function transcribeArkAudio(file, cfg, onStatus) {
+  let model = (cfg.asrModel || '').trim();
+  if (!model || /asr/i.test(model)) model = cfg.model;   /* 方舟语音走多模态模型，纯 ASR 模型名不适用 */
+  if (!model) throw new Error('缺少模型名，无法调用方舟语音识别');
+  const fmt = audioFormatOf(file.name, file.type);
+  const url = (cfg.baseUrl || 'https://ark.cn-beijing.volces.com/api/v3').replace(/\/$/, '') + '/chat/completions';
+  const duration = await probeAudioDuration(file);
+  /* 每段按「约 60 秒音频」切：开启深度思考时模型会想很久，代理 3 分钟不返回就断连（浏览器报 Load failed）。
+     同时请求里带 thinking:disabled，一段音频几秒就回。 */
+  const chunkBytes = duration > 5
+    ? Math.max(256 * 1024, Math.min(3 * 1024 * 1024, Math.floor(file.size * 60 / duration)))
+    : ARK_AUDIO_CHUNK;
+  const total = Math.max(1, Math.ceil(file.size / chunkBytes));
+  const texts = [];
+  for (let c = 0; c < total; c++) {
+    const blob = file.slice(c * chunkBytes, Math.min(file.size, (c + 1) * chunkBytes));
+    onStatus?.(`云端转写 第 ${c + 1}/${total} 段…`);
+    const b64 = await blobToBase64(blob);
+    const payload = JSON.stringify({
+      model, temperature: 0, thinking: { type: 'disabled' },
+      messages: [{ role: 'user', content: [
+        { type: 'input_audio', input_audio: { data: b64, format: fmt } },
+        { type: 'text', text: ARK_ASR_PROMPT },
+      ] }],
+    });
+    let r = null, lastErr = null;
+    for (let attempt = 1; attempt <= 2 && !r; attempt++) {
+      try { r = await fetch(url, { method: 'POST', headers: apiHeaders(cfg), body: payload }); }
+      catch (e) { lastErr = e; if (attempt < 2) onStatus?.('上传中断，重试…'); }
+    }
+    if (!r) throw new Error('上传音频失败（网络中断）：' + (lastErr?.message || ''));
+    if (!r.ok) {
+      const code = r.status, body = (await r.text()).slice(0, 300);
+      let hint = '';
+      if (code === 401 || code === 403) hint = '　Key 被拒，确认设置里的 Key 是方舟普通推理 Key。';
+      else if (code === 413) hint = '　音频太大，换更短的片段或改用浏览器本地转写。';
+      else if (/ModelNotOpen/i.test(body)) hint = '　这个模型还没开通：去方舟控制台「开通管理」点开通。';
+      else if (/audio input is not supported/i.test(body)) hint = '　当前模型不支持听音频：把「语音模型」填成 doubao-seed-2-2-turbo-261215。';
+      else if (code === 404) hint = '　语音模型名不对：填 doubao-seed-2-2-turbo-261215。';
+      throw new Error(`方舟语音接口 ${code}: ${body}${hint}`);
+    }
+    const j = await r.json();
+    const t = j.choices?.[0]?.message?.content || '';
+    if (t.trim()) texts.push(t.trim());
+  }
+  const fullText = texts.join('\n').trim();
+  if (!fullText) throw new Error('云端转写没有返回文本');
+  const segs = segmentsFromText(fullText);
+  /* 文本没有时间戳：按各段字数占比把合成时间轴摊到真实时长上 */
+  if (duration > 0) {
+    const totalChars = segs.reduce((a, s) => a + s.text.length, 0) || 1;
+    let t0 = 0;
+    for (const s of segs) {
+      const d = Math.max(0.3, (s.text.length / totalChars) * duration);
+      s.start = t0; s.end = t0 + d; t0 += d;
+    }
+  }
+  return { engine: `api(ark-audio:${model})`, language: cfg.language || 'en', duration,
+           segments: segs, text: fullText, note: '方舟音频理解转写（无逐句时间戳）' };
+}
+
 export async function transcribeApi(file, cfg, onStatus) {
+  /* 火山方舟没有 OpenAI 的 /audio/transcriptions 路由，走它的音频理解接口 */
+  if (cfg.upstream === 'ark' || (!cfg.upstream && /volces\.com|tianacloud\.com/.test(cfg.baseUrl || ''))) {
+    return transcribeArkAudio(file, cfg, onStatus);
+  }
   /* OpenAI 兼容 /audio/transcriptions。浏览器直连需注意目标服务是否允许跨域。 */
   if (!cfg.asrModel?.trim()) {
     throw new Error('当前厂商预设没有可用的语音识别模型（如 DeepSeek、智谱不提供语音接口）。'

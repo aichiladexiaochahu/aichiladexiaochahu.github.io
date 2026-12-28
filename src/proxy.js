@@ -14,7 +14,8 @@ export const PROXY = {
 /* 当设置里的接口地址正好等于代理地址时，走代理模式 */
 export function isProxy(cfg) {
   const b = (cfg.baseUrl || '').replace(/\/$/, '');
-  return !!PROXY.base && b === PROXY.base;
+  /* 代理地址可以带版本路径后缀（如 /api/v3），同样走代理 */
+  return !!PROXY.base && (b === PROXY.base || b.startsWith(PROXY.base + '/'));
 }
 
 /* 构造请求头。contentType 传空字符串时表示 FormData（浏览器自动补边界） */

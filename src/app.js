@@ -4,15 +4,15 @@
  * 所以每页 OCR 完成后立刻把画布转成压缩 JPEG dataURL（用于「原图」页与原题截图），
  * 然后释放原始画布引用，让 GC 能回收。
  */
-import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js';
-import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js';
+import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=k';
+import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=k';
 import {
   alignToQuestions, detectGroups, segmentsToSrt, segmentsFromText,
   transcribeBrowser, transcribeApi, decodeAudioTo16k,
-} from './listening.js';
-import { localSolve, llmSolve, verifySolve } from './solver.js';
-import * as EXP from './export.js';
-import { PROXY, apiHeaders } from './proxy.js';
+} from './listening.js?b=k';
+import { localSolve, llmSolve, verifySolve } from './solver.js?b=k';
+import * as EXP from './export.js?b=k';
+import { PROXY, apiHeaders } from './proxy.js?b=k';
 
 /* ------------------------------------------------------------ 状态 */
 const S = {
@@ -28,10 +28,9 @@ const $$ = s => [...document.querySelectorAll(s)];
    与方舟普通 Key 的 /api/v3 不通用，混用会 401。 */
 const PRESETS = {
   /* 火山方舟豆包：新用户送 50 万 tokens 免费额度，走网页代理（直连有 CORS） */
-  ark:       { base: PROXY.base,
+  ark:       { base: PROXY.base + '/api/v3',
                model: 'doubao-seed-2-1-pro-260915', upstream: 'ark',
-               verifyModel: 'deepseek-v4-1-flash-261214',
-               asr: 'doubao-seed-asr-250815', asrPath: '/audio/transcriptions' },
+               asr: '', asrPath: '' },
   plan:      { base: 'https://ark.cn-beijing.volces.com/api/plan/v3',
                model: 'ark-code-latest', asr: '', asrPath: '' },
   openai:    { base: 'https://api.openai.com/v1', model: 'gpt-4o-mini',
@@ -48,12 +47,16 @@ const PRESETS = {
 };
 
 function loadCfg() {
-  const d = { baseUrl: PROXY.base,
+  const d = { baseUrl: PROXY.base + '/api/v3',
               model: 'doubao-seed-2-1-pro-260915', asrModel: '', asrPath: '', provider: 'ark',
               upstream: 'ark', verifyModel: '', verifyEnabled: false,
               apiKey: '', boost: true, langs: 'chi_sim+eng',
               whisper: 'Xenova/whisper-tiny', mirror: true };
   try { Object.assign(d, JSON.parse(localStorage.getItem('ps_cfg') || '{}')); } catch { /* ignore */ }
+  /* 旧版本存的是不带 /api/v3 的代理地址，方舟上游需要版本路径，这里自动补上 */
+  if (d.upstream === 'ark' && (d.baseUrl || '').replace(/\/$/, '') === PROXY.base) d.baseUrl = PROXY.base + '/api/v3';
+  /* 方舟语音走音频理解（多模态模型），旧的 doubao-seed-asr-* 模型名清掉 */
+  if (d.upstream === 'ark' && /asr/i.test(d.asrModel || '')) d.asrModel = '';
   return d;
 }
 function saveCfg() {
@@ -76,7 +79,9 @@ function log(msg) {
   box.textContent += `[${t}] ${msg}\n`;
   box.scrollTop = box.scrollHeight;
 }
+let lastStageMsg = '';
 function stage(text, pct) {
+  lastStageMsg = text;
   $('#stageText').textContent = text;
   if (pct !== undefined) {
     const v = Math.max(0, Math.min(100, Math.round(pct)));
@@ -354,8 +359,9 @@ async function run() {
     toast(`解析完成：${res.questions.length} 道题`, 'ok');
   } catch (e) {
     console.error(e);
-    log('✗ 失败：' + (e?.message || e));
-    toast(e?.message === '已取消' ? '已取消' : '解析失败：' + (e?.message || e), e?.message === '已取消' ? '' : 'err');
+    const where = lastStageMsg ? `（卡在：${lastStageMsg}）` : '';
+    log('✗ 失败：' + (e?.message || e) + where);
+    toast(e?.message === '已取消' ? '已取消' : '解析失败：' + (e?.message || e) + where, e?.message === '已取消' ? '' : 'err');
     if (e?.message !== '已取消') show('stepUpload'); else show('stepUpload');
   } finally {
     S.running = false;
@@ -601,6 +607,9 @@ function doExport(kind) {
     else if (kind === 'srt') {
       name = EXP.exportSrt(r);
       if (!name) return toast('本次没有听力转写，无字幕可导出', 'err');
+    } else if (kind === 'transcript') {
+      name = EXP.exportListeningText(r);
+      if (!name) return toast('本次没有听力转写，无原文可导出', 'err');
     } else if (kind === 'print') { EXP.printResult(r); return toast('已打开打印页，选「存为 PDF」'); }
     if (name) toast('已导出 ' + name, 'ok');
   } catch (e) { toast('导出失败：' + e.message, 'err'); }

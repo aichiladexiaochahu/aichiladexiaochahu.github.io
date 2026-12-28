@@ -49,6 +49,34 @@ function loadScript(src) {
   });
 }
 
+/* ------------------------------------------------------------ 文本清洗 */
+/* 常见乱码修复：PDF 字体编码/OCR 产生的连字、错乱重音符号（UTF-8 当 Latin-1 读过的那种）、
+   零宽字符、不换行空格等，统一清洗掉，避免「乱码」混进题目里。 */
+const LIGATURES = { 'ﬁ': 'fi', 'ﬂ': 'fl', 'ﬀ': 'ff', 'ﬃ': 'ffi', 'ﬄ': 'ffl', 'ﬅ': 'st', 'ﬆ': 'st' };
+const MOJIBAKE = [
+  ['â€™', '’'], ['â€˜', '‘'], ['â€œ', '“'], ['â€\u009d', '”'], ['â€”', '—'], ['â€“', '–'],
+  ['â€¦', '…'], ['â€¢', '•'], ['Ã©', 'é'], ['Ã¨', 'è'], ['Ã ', 'à'], ['Ãª', 'ê'], ['Ã®', 'î'],
+  ['Ã´', 'ô'], ['Ã»', 'û'], ['Ã§', 'ç'], ['Ã±', 'ñ'], ['Ã¡', 'á'], ['Ã³', 'ó'], ['Ã­', 'í'],
+  ['ï¼Œ', '，'], ['ï¼ˆ', '（'], ['ï¼‰', '）'], ['ï¼š', '：'], ['ï¼›', '；'], ['ï¼Ÿ', '？'],
+  ['ï¼', '！'], ['ã€‚', '。'], ['ã€€', '　'], ['ã€', ''],
+];
+export function cleanText(s) {
+  let t = String(s ?? '');
+  if (!t) return t;
+  for (const [a, b] of MOJIBAKE) if (t.includes(a)) t = t.split(a).join(b);
+  t = t.replace(/[ﬁﬂﬀﬃﬄﬅﬆ]/g, c => LIGATURES[c] || c);
+  /* 控制字符、零宽字符、私用区 → 去掉 */
+  t = t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u2028\u2029\uFEFF\uE000-\uF8FF]/g, '');
+  t = t.replace(/\uFFFD/g, '');
+  t = t.replace(/[\u00A0\u3000]/g, ' ');
+  t = t.replace(/[ \t]{2,}/g, ' ');
+  return t.replace(/\s+$/, '');
+}
+function cleanLines(lines) {
+  for (const l of lines || []) l.text = cleanText(l.text);
+  return lines;
+}
+
 /* ------------------------------------------------------------ 图像预处理 */
 export function preprocessCanvas(src) {
   let { width: w, height: h } = src;
@@ -212,7 +240,11 @@ function textContentToLines(tc, viewport) {
     const tol = Math.max(3, r.h * 0.6);
     if (cur && Math.abs(r.yTop - cur.y) <= tol) {
       const gap = r.x - (cur.x + cur.w);
-      if (gap > r.h * 0.25 && !/\s$/.test(cur.str)) cur.str += ' ';
+      /* 阈值 0.15：这份 PDF 的词间缝约 0.23~0.24 个行高，用 0.25 会把词粘在一起
+         （debateconcerning / TVprograms / tomake）。标点前、开括号后不补空格。 */
+      const nextIsPunct = /^[.,;:!?)\]}%”’…]/.test(r.str);
+      const prevIsOpen = /[([{“‘]$/.test(cur.str);
+      if (gap > r.h * 0.15 && !nextIsPunct && !prevIsOpen && !/\s$/.test(cur.str)) cur.str += ' ';
       cur.str += r.str;
       cur.w = (r.x + r.w) - cur.x;
       cur.conf = 100;
@@ -279,7 +311,8 @@ export async function ingestFile(file, opts = {}, onStatus) {
       const layer = tc ? textContentToLines(tc, viewport) : { lines: [], text: '' };
       if (textLayerUsable(layer.text)) {
         const canvas = await renderPdfPage(page, viewport);
-        out.push({ index: p, lines: layer.lines, text: layer.text, canvas,
+        cleanLines(layer.lines);
+        out.push({ index: p, lines: layer.lines, text: layer.lines.map(l => l.text).join('\n'), canvas,
                    width: canvas.width, height: canvas.height, source: 'pdf_layer' });
         continue;
       }
@@ -294,6 +327,7 @@ export async function ingestFile(file, opts = {}, onStatus) {
         lines = mergeEnglishLines(lines, engLines);
         source = 'tesseract+boost';
       }
+      cleanLines(lines);
       out.push({ index: p, lines, text: lines.map(l => l.text).join('\n'),
                  canvas: pre, width: pre.width, height: pre.height, source });
     }
@@ -313,6 +347,7 @@ export async function ingestFile(file, opts = {}, onStatus) {
     lines = mergeEnglishLines(lines, engLines);
     source = 'tesseract+boost';
   }
+  cleanLines(lines);
   out.push({ index: 1, lines, text: lines.map(l => l.text).join('\n'),
              canvas: pre, width: pre.width, height: pre.height, source });
   return out;

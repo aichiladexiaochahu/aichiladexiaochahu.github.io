@@ -28,7 +28,7 @@ const RE_OPTION_ANY = /([A-GＡ-Ｇ])\s*[\.、．\)）]\s*/g;
 const RE_SECTION_CN = /^[\s|]*[（(]?\s*([一二三四五六七八九十]+)\s*[)）]?\s*[、．\.]\s*(.{0,40})$/;
 const RE_SECTION_PART = /^[\s|]*(第\s*[一二三四五六七八九十百\d]+\s*(?:部分|节|卷|篇))\s*[:：、\.]?\s*(.{0,40})$/;
 const RE_SECTION_EN = /^[\s|]*(Part|PART|Section|SECTION)\s+([IVXivx]+|[A-Ca-c]|\d{1,2})\s*[:\.、]?\s*(.{0,50})$/;
-const RE_SECTION_ROMAN = /^[\s|]*([IVX]{2,5})\s*[、．\.]\s*(.{0,40})$/;
+const RE_SECTION_ROMAN = /^[\s|]*([IVX]{1,5})\s*[、．\.]\s*(.{0,40})$/;
 const RE_BLANK = /_{2,}|＿{2,}|\(\s{2,}\)|（\s{2,}）/;
 const RE_ANSWER_HEADER = /参考答案|标准答案|答案解析|答案[:：]|Answer\s*Key|Keys?\b/i;
 const RE_PRINTED_ANSWER = /(?:【答案】|答案)\s*[:：]\s*([A-Ga-g√×对错][A-Ga-g√×对错、,，\s]{0,12})/;
@@ -39,11 +39,11 @@ const RE_ANS_KEY_FORM2 = /(\d{1,3})\s*[\.、\)）:：]\s*([A-Ga-g])(?![A-Za-z])/
 const QTYPE_KEYWORDS = [
   ['listening', ['听力', '听对话', '听下面', 'listening', 'listen to', '录音']],
   ['reading', ['阅读', 'reading', 'read the', '完形填空', 'cloze', '语篇', '短文填空']],
-  ['essay', ['作文', '写作', '书面表达', 'writing', 'essay', '翻译', 'translation',
+  ['essay', ['作文', '写作', '书面表达', 'writing', 'essay',
              '改错', '看图写话', '句型转换', '默写']],
   ['judge', ['判断', '对错', 'true or false', '正误', '辨析']],
   ['multi_choice', ['多选', '多项选择', '不定项', '至少有两个']],
-  ['blank', ['填空', '补全', '语法填空', '首字母', '单词拼写', '词汇运用']],
+  ['blank', ['填空', '补全', '语法填空', '首字母', '单词拼写', '词汇运用', '翻译', 'translation']],
   ['single_choice', ['单项选择', '单选', '选择题', '最佳答案', 'multiple choice', '选出一个']],
 ];
 
@@ -98,7 +98,7 @@ export function toLines(pages) {
   return out;
 }
 
-/* 双栗检测：40-bin 直方图找中部空白带，按「先左栗后右栗」重排 */
+/* 双栏检测：40-bin 直方图找中部空白带，按「先左栏后右栏」重排 */
 export function splitColumns(lines, pageWidth) {
   const byYX = (a, b) => (a.y - b.y) || (a.x - b.x);
   if (pageWidth <= 0 || lines.length < 24) return [...lines].sort(byYX);
@@ -239,6 +239,16 @@ function nextIsOption(lines, i) {
   return false;
 }
 
+/* 往后 n 行内是否出现选项（A. / A、 或一行里多个选项） */
+function hasOptionsSoon(lines, i, n = 4) {
+  for (let j = i; j < Math.min(i + n, lines.length); j++) {
+    const t = lines[j].text.trim();
+    if (!t) continue;
+    if (RE_OPTION_START.test(t) || findOptionMarks(t).length >= 2) return true;
+  }
+  return false;
+}
+
 function makeQuestion(o = {}) {
   return Object.assign({
     number: '', seq: 0, group: 0, parent_number: '', section: '', qtype: 'other',
@@ -315,6 +325,8 @@ function finalize(q) {
 
   q.qtype = inferType(q.stem + ' ' + (q.section || ''), !!q.options.length, q.section);
   if (q.qtype === 'other' && q.options.length) q.qtype = 'single_choice';
+  /* 小题所属的罗马数字大题是 Listening 时，一律归为听力题——这样听力原文能对上去 */
+  if (q.listening) q.qtype = 'listening';
   if (!q.answer) q.needs_llm = q.qtype !== 'essay';
 
   const confs = q.lines.map(l => l.conf).filter(c => c >= 0);
@@ -366,6 +378,7 @@ export function segmentPages(pages, pageSizes = {}) {
   let pendingMaterial = [];
   let inAnswerZone = false;
   let cur = null, curSection = '', expected = 1, subExpected = 1, seq = 0;
+  let topListening = false;   // 当前大 cap（罗马数字大题）是不是听力
   const restarts = [];
   let zonePage = 0, lastQPage = 0;
 
@@ -403,9 +416,10 @@ export function segmentPages(pages, pageSizes = {}) {
     if (sec && !RE_Q_NUM.test(txt)) {
       flush();
       curSection = sec;
+      if (/^[IVX]+[.、．]/.test(sec)) topListening = /listening|听力/i.test(sec);
       subExpected = 1;
       pendingMaterial = [];
-      sections.push({ title: sec, page: ln.page, qtype: inferType(sec, false, sec), question_numbers: [] });
+      sections.push({ title: sec, page: ln.page, qtype: inferType(sec, false, sec), question_numbers: [], _li: i - 1 });
       continue;
     }
 
@@ -424,7 +438,7 @@ export function segmentPages(pages, pageSizes = {}) {
         seq++;
         const q = makeQuestion({ number: `(${v})`, seq, section: curSection, page: ln.page,
                                  group: grp(ln.page), parent_number: parent ? parent.number : '',
-                                 lines: [ln], stem: body });
+                                 lines: [ln], stem: body, listening: topListening });
         if (parent && parent.stem && !parent.options.length) q.passage = parent.stem.slice(0, 6000);
         cur = q;
         subExpected = v + 1;
@@ -440,9 +454,15 @@ export function segmentPages(pages, pageSizes = {}) {
       let accept = false, restart = false;
       if (v === expected && (body.length >= 1 || nextIsOption(ordered, i))) accept = true;
       else if (v === expected + 1 && body.length >= 4) accept = true;   // 漏识一个题号，容错续上
-      else if (v === 1 && expected > 3 && body.length >= 2 && ln.page !== lastQPage) {
+      else if (v > expected && v <= expected + 45 && body.length >= 4
+               && (hasOptionsSoon(ordered, i, 5) || /[\u4e00-\u9fff]/.test(body) || body.length >= 15)) {
+        /* 题号跳跃：语法填空/完形填空的正文用编号列表或内联空时，题号会一次跳很多
+           （比如 20 → 56）。只要后面紧跟 A/B/C/D 选项就当新题接受，否则整块阅读题会被丢弃。 */
+        accept = true;
+      }
+      else if (v === 1 && expected > 3 && body.length >= 2 && ln.page !== lastQPage && hasOptionsSoon(ordered, i, 4)) {
         /* 题号重起：换页后又从 1 开始（合订本 / 一次传多份卷子 / 答案区后接新卷）。
-           不认它会导致整段题目被静默丢弃。 */
+           要求后面紧跟选项：文章正文里的编号列表（1. 2. 3.）不算。 */
         accept = true; restart = true;
       }
       if (accept) {
@@ -451,7 +471,7 @@ export function segmentPages(pages, pageSizes = {}) {
         seq++;
         lastQPage = ln.page;
         const q = makeQuestion({ number: String(v), seq, section: curSection, page: ln.page,
-                                 group: grp(ln.page), lines: [ln], stem: body });
+                                 group: grp(ln.page), lines: [ln], stem: body, listening: topListening });
         if (pendingMaterial.length) {
           q.passage = pendingMaterial.map(l => l.text).join('\n').slice(0, 6000);
           pendingMaterial = [];
@@ -475,6 +495,69 @@ export function segmentPages(pages, pageSizes = {}) {
   flush();
 
   for (const q of questions) computeBBox(q);
+
+  /* 内联空兜底：语法填空把题号写在横线里（(21) ________ 、 ___41___），
+     行首题号规则认不出来，这里扫全文把漏掉的题号补成「填空题」。 */
+  const haveNums = new Set(questions.map(q => String(q.number)));
+  const INLINE_RE = /\((\d{1,2})\)\s*_{2,}|_{2,}\s*\((\d{1,2})\)\s*_{2,}|_{2,}\s*(\d{1,2})\s*_{2,}/g;
+  for (let li = 0; li < ordered.length; li++) {
+    const ln = ordered[li];
+    const t = ln.text.trim();
+    if (!t) continue;
+    /* 空可能被排版折到下一行："(32)" 在本行尾、横线在下一行头，拼起来再找 */
+    const nextT = (ordered[li + 1] && ordered[li + 1].text || '').trim();
+    const scanT = /_\s*$|_/.test(t) || !nextT || !/^_{2,}/.test(nextT) ? t : (t + ' ' + nextT);
+    INLINE_RE.lastIndex = 0;
+    let mm;
+    while ((mm = INLINE_RE.exec(scanT)) !== null) {
+      const num = mm[1] || mm[2] || mm[3];
+      if (!num || haveNums.has(num)) continue;
+      haveNums.add(num);
+      seq++;
+      let secHere = '';
+      for (const s2 of sections) if ((s2._li ?? -1) <= li) secHere = s2.title;
+      const q = makeQuestion({ number: num, seq, section: secHere || curSection, page: ln.page,
+                               group: grp(ln.page), lines: [ln], stem: t, listening: false });
+      q.qtype = 'blank';
+      q.needs_llm = true;
+      questions.push(q);
+    }
+  }
+  /* 补齐的题按（页, 纵向位置）插回正常顺序 */
+  for (const q of questions) if (q.bbox == null) computeBBox(q);
+  questions.sort((a, b) => {
+    const na = parseInt(a.number, 10), nb = parseInt(b.number, 10);
+    if (!isNaN(na) && !isNaN(nb) && na !== nb) return na - nb;
+    return (a.page - b.page) || ((a.bbox?.[1] ?? 0) - (b.bbox?.[1] ?? 0));
+  });
+
+  /* 给没有自带材料的题补「原文语境」：阅读、完形、六选四、语法填空的短文常在
+     上一页或本页，不补的话模型只能看到孤立的选项/半句话，会按规则留空不答
+     （表现为「未作答」）。 */
+  const pageLines = new Map();
+  for (const ln of ordered) {
+    if (!pageLines.has(ln.page)) pageLines.set(ln.page, []);
+    pageLines.get(ln.page).push(ln);
+  }
+  const pageText = pg => (pageLines.get(pg) || []).map(l => l.text).join('\n');
+  for (const q of questions) {
+    if (q.passage && q.passage.length > 120) continue;
+    const ls = pageLines.get(q.page) || [];
+    let cur = '';
+    if (ls.length) {
+      const qTop = q.bbox ? q.bbox[1] : 0;
+      let at = ls.findIndex(l => l.y >= qTop - 20);
+      if (at < 0) at = ls.length - 1;
+      let lo = Math.max(0, at - 45), hi = Math.min(ls.length, at + 12);
+      cur = ls.slice(lo, hi).map(l => l.text).join('\n');
+      while (cur.length > 2600 && lo < at) { lo += 6; cur = ls.slice(lo, hi).map(l => l.text).join('\n'); }
+    }
+    let prev = pageText(q.page - 1);
+    if (prev.length > 2200) prev = prev.slice(-2200);
+    const ctx = [prev, cur].filter(Boolean).join('\n').trim();
+    if (ctx) q.passage = (q.passage ? q.passage + '\n' : '') + ctx;
+  }
+  for (const s of sections) delete s._li;
   for (const s of sections) {
     s.question_numbers = questions.filter(q => q.section === s.title).map(q => q.number);
     const pgs = questions.filter(q => q.section === s.title && q.page).map(q => q.page);

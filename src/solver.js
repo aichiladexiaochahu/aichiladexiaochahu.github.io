@@ -11,7 +11,7 @@
  * split_sentences 改用哨兵字符实现，与 Python 的 re.split 结果等价。
  */
 
-import { apiHeaders } from './proxy.js';
+import { apiHeaders } from './proxy.js?b=k';
 
 const STOP_EN = new Set(`a an the and or but if then than that this these those of to in on at by for
 with about against between into through during before after above below up down out off over
@@ -195,7 +195,10 @@ export function parseJsonLoose(text) {
 
 async function chat(cfg, messages, onStatus) {
   const url = (cfg.baseUrl || 'https://ark.cn-beijing.volces.com/api/v3').replace(/\/$/, '') + '/chat/completions';
-  const body = { model: cfg.model || 'doubao-seed-1-6-250615', messages, temperature: cfg.temperature ?? 0.2 };
+  /* 方舟的 thinking 模型默认开「深度思考」：6 道题能思考好几分钟，代理 3 分钟就断连（表现为「本批解答失败」）。
+     关掉深度思考、限制 max_tokens，一次几秒就回来。 */
+  const body = { model: cfg.model || 'doubao-seed-1-6-250615', messages, temperature: cfg.temperature ?? 0.2,
+                 thinking: { type: 'disabled' }, max_tokens: 6000 };
   const r = await fetch(url, {
     method: 'POST',
     headers: apiHeaders(cfg),
@@ -212,8 +215,10 @@ export async function llmSolve(questions, cfg, batch = 6, onStatus) {
   const stats = { solved: 0, failed: 0, batches: 0 };
   if (!todo.length) return stats;
   const sorted = [...todo].sort((a, b) => (a.section || '').localeCompare(b.section || '') || a.seq - b.seq);
-  for (let i = 0; i < sorted.length; i += batch) {
-    const part = sorted.slice(i, i + batch);
+  /* 自适应批大小：整批失败就减半重试，小到 1 道题还失败才记失败，避免「一批失败全批落空」 */
+  let i = 0, size = batch;
+  while (i < sorted.length) {
+    const part = sorted.slice(i, i + size);
     onStatus?.(`大模型作答 ${i + 1}-${i + part.length} / ${sorted.length}`);
     try {
       const raw = await chat(cfg, [
@@ -222,6 +227,7 @@ export async function llmSolve(questions, cfg, batch = 6, onStatus) {
       ]);
       const parsed = parseJsonLoose(raw);
       const results = parsed?.results || parsed?.data || [];
+      if (!results.length) throw new Error('模型返回的内容不是合法 JSON（可能被截断）');
       const byNum = new Map(results.map(r => [String(r.number), r]));
       for (const q of part) {
         const r = byNum.get(String(q.number));
@@ -237,9 +243,13 @@ export async function llmSolve(questions, cfg, batch = 6, onStatus) {
         stats.solved++;
       }
       stats.batches++;
+      i += part.length;
+      size = batch;                                   // 成功就恢复原批大小
     } catch (e) {
-      stats.failed += part.length;
-      onStatus?.(`⚠ 本批作答失败：${e.message}`);
+      if (size > 1) { size = Math.max(1, Math.floor(size / 2)); onStatus?.(`⚠ 本批作答失败（${e.message}），改为每批 ${size} 题重试`); continue; }
+      stats.failed += 1;
+      onStatus?.(`⚠ 第 ${part[0]?.number} 题作答失败：${e.message}`);
+      i += 1;
     }
   }
   return stats;

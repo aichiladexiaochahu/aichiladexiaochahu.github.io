@@ -102,6 +102,7 @@
         <button class="btn" data-exp="json">🔧 JSON 数据</button>
         <button class="btn" data-exp="print">🖨 打印 / 存 PDF</button>
         <button class="btn" data-exp="srt">🎬 听力字幕 srt</button>
+        <button class="btn" data-exp="transcript">📝 听力原文 txt</button>
       </div>
       <p class="hint">Word 用手机上的 WPS / Word 直接打开。<b>要带原题截图的完整版，走「打印 / 存 PDF」</b>——Word 对内嵌图支持不稳，这条路图片一定在。</p>
     </div>
@@ -140,7 +141,7 @@
 <!-- ================= 设置抽屉 ================= -->
 <div id="drawer" class="drawer hidden" role="dialog" aria-label="设置">
   <div class="drawer-in">
-    <div class="drawer-h"><h3>设置</h3><button id="btnCloseDrawer" class="icon-btn">✕</button></div>
+    <div class="drawer-h"><h3>设置 <small style="font-weight:400;opacity:.5;font-size:12px">v2026-12-28k</small></h3><button id="btnCloseDrawer" class="icon-btn">✕</button></div>
     <div class="drawer-b">
       <h4>识别精度</h4>
       <label class="chk row"><input type="checkbox" id="optBoost" checked>
@@ -229,7 +230,7 @@
   }
   function boot() {
     n++;
-    import('./src/app.js?v=' + n).catch(function (e) {
+    import('./src/app.js?b=k-' + n).catch(function (e) {
       if (n >= MAX) return giveUp(e);
       setTimeout(boot, 700 * n);
     });
