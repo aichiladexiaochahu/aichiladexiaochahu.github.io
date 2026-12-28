@@ -7,7 +7,7 @@
  */
 export const PROXY = {
   base: 'https://ep-1trh1g6yd8qbc97pkfrqwe19sm.ep.tianacloud.com',
-  token: 'tia_1RsnhYE68GBhohDeK7S0ieYzUPdBzOKLV0NBFssPIKr8',
+  token: 'tia_1zeEbD0r1IhsU2LtbCzzEH57j6xT-jQXl3YEBwROJ0Fc',
 };
 
 /* 当设置里的接口地址正好等于代理地址时，走代理模式 */
