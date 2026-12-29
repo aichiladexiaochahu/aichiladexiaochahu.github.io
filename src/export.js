@@ -6,7 +6,7 @@
  * 文字内容始终完整；需要带图的完整版走「打印 → 存为 PDF」，那条路图片一定在。
  */
 
-import { TYPE_BY_NAME } from './segment.js?b=v';
+import { TYPE_BY_NAME } from './segment.js?b=w';
 
 function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

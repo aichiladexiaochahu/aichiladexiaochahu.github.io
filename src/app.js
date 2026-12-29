@@ -4,15 +4,16 @@
  * 所以每页 OCR 完成后立刻把画布转成压缩 JPEG dataURL（用于「原图」页与原题截图），
  * 然后释放原始画布引用，让 GC 能回收。
  */
-import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=v';
-import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=v';
+import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=w';
+import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=w';
 import {
   alignToQuestions, detectGroups, segmentsToSrt, segmentsFromText,
   transcribeBrowser, transcribeApi, decodeAudioTo16k,
-} from './listening.js?b=v';
-import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr, thirdCheck, debateDisputed } from './solver.js?b=v';
-import * as EXP from './export.js?b=v';
-import { PROXY, apiHeaders } from './proxy.js?b=v';
+} from './listening.js?b=w';
+import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr, thirdCheck, debateDisputed } from './solver.js?b=w';
+import { resetUsage, usageLine, USAGE } from './cost.js?b=w';
+import * as EXP from './export.js?b=w';
+import { PROXY, apiHeaders } from './proxy.js?b=w';
 
 /* ------------------------------------------------------------ 状态 */
 const S = {
@@ -51,6 +52,7 @@ function loadCfg() {
               model: 'doubao-seed-2-1-pro-260915', asrModel: '', asrPath: '', provider: 'ark',
               upstream: 'ark', verifyModel: '', verifyEnabled: false, vision: false,
               thirdModel: '', thirdBaseUrl: '', thirdApiKey: '', thirdUpstream: '',
+              priceIn: '', priceOut: '',
               apiKey: '', boost: true, langs: 'chi_sim+eng',
               whisper: 'Xenova/whisper-tiny', mirror: true };
   try { Object.assign(d, JSON.parse(localStorage.getItem('ps_cfg') || '{}')); } catch { /* ignore */ }
@@ -167,6 +169,8 @@ function openDrawer() {
   $('#cfgBase').value = S.cfg.baseUrl; $('#cfgModel').value = S.cfg.model;
   $('#cfgAsr').value = S.cfg.asrModel; $('#cfgKey').value = S.cfg.apiKey;
   $('#cfgAsrPath').value = S.cfg.asrPath || '/audio/transcriptions';
+  $('#cfgPriceIn').value = S.cfg.priceIn || '';
+  $('#cfgPriceOut').value = S.cfg.priceOut || '';
   $('#cfgVerifyModel').value = S.cfg.verifyModel || '';
   $('#cfgThirdModel').value = S.cfg.thirdModel || '';
   $('#cfgThirdBase').value = S.cfg.thirdBaseUrl || '';
@@ -205,6 +209,7 @@ async function run() {
   if (S.running) return;
   S.running = true; S.cancelled = false;
   $('#logBox').textContent = '';
+  resetUsage();
   show('stepProgress');
   stage('准备…', 2);
   keepAwake();
@@ -425,7 +430,7 @@ async function run() {
       listening, thumbs,
       meta: {
         pages: pages.length, engine: 'browser(tesseract.js)',
-        stats: { local: stats, llm: llmStats, verify: verifyStats, third: thirdStats },
+        stats: { local: stats, llm: llmStats, verify: verifyStats, third: thirdStats, cost: { ...USAGE } },
         answer_key: flatKey, answer_key_by_group: keyByGroup,
         answer_zones: res.answer_zones, restart_pages: res.restart_pages,
         groups: detectGroups(listeningQs),
@@ -478,6 +483,13 @@ function render() {
     <div class="stat"><div class="k">已得答案</div><div class="v ${answered ? 'ok' : 'warn'}">${answered}</div></div>
     <div class="stat"><div class="k">大题 / 页面</div><div class="v">${r.sections.length} / ${r.meta.pages}</div></div>
     <div class="stat"><div class="k">听力题</div><div class="v">${byType.listening || 0}</div></div>`;
+  const cl = $('#costLine');
+  const line = usageLine() || (r.meta?.stats?.cost?.calls ? (() => {
+    const u = r.meta.stats.cost;
+    const money = u.cost >= 0.01 ? u.cost.toFixed(3) : u.cost.toFixed(4);
+    return `本次大模型：调用 ${u.calls} 次，输入 ${u.prompt} / 输出 ${u.completion} tokens，估算费用约 ¥${money}`;
+  })() : '');
+  if (cl) { cl.textContent = line ? line + ' · 按官方刊例价估算，以账单为准' : ''; cl.classList.toggle('hidden', !line); }
   $('#tabQn').textContent = qs.length;
 
   /* 题型筛选器 */
@@ -827,6 +839,8 @@ function bind() {
     S.cfg.thirdBaseUrl = $('#cfgThirdBase').value.trim();
     S.cfg.thirdApiKey = $('#cfgThirdKey').value.trim();
     S.cfg.thirdUpstream = $('#cfgThirdUpstream').value;
+    S.cfg.priceIn = $('#cfgPriceIn').value.trim();
+    S.cfg.priceOut = $('#cfgPriceOut').value.trim();
     S.cfg.verifyEnabled = $('#cfgVerify').checked;
     S.cfg.vision = $('#cfgVision').checked;
     S.cfg.boost = $('#optBoost').checked;
@@ -865,6 +879,7 @@ function bind() {
     const todo = S.result.questions.filter(q => q.needs_llm);
     if (!todo.length) return toast('没有待补全的题目');
     toast(`正在用大模型作答 ${todo.length} 题…`);
+    resetUsage();
     show('stepProgress'); stage('大模型作答…', 10);
     try {
       const st = await llmSolve(S.result.questions, S.cfg, 3, m => stage(m, undefined));

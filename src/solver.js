@@ -11,7 +11,8 @@
  * split_sentences 改用哨兵字符实现，与 Python 的 re.split 结果等价。
  */
 
-import { apiHeaders } from './proxy.js?b=v';
+import { apiHeaders } from './proxy.js?b=w';
+import { recordUsage } from './cost.js?b=w';
 
 const STOP_EN = new Set(`a an the and or but if then than that this these those of to in on at by for
 with about against between into through during before after above below up down out off over
@@ -322,6 +323,7 @@ async function chatFull(cfg, messages, maxTokens = 8192) {
     }
   }
   const j = await r.json();
+  recordUsage(cfg.model || 'doubao-seed-1-6-250615', j.usage, cfg);
   return { content: j.choices?.[0]?.message?.content || '', finish: j.choices?.[0]?.finish_reason || '' };
 }
 
@@ -354,6 +356,7 @@ export async function visionOcr(dataUrl, cfg) {
   const r = await fetch(url, { method: 'POST', headers: apiHeaders(cfg), body: JSON.stringify(body) });
   if (!r.ok) throw new Error(`AI 识图接口 ${r.status}: ${(await r.text()).slice(0, 200)}`);
   const j = await r.json();
+  recordUsage(body.model, j.usage, cfg);
   return j.choices?.[0]?.message?.content || '';
 }
 

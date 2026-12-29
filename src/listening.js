@@ -9,7 +9,8 @@
  * 对齐策略逐条移植自 Python 版 app/pipeline/listening.py，行为保持一致。
  */
 
-import { apiHeaders } from './proxy.js?b=v';
+import { apiHeaders } from './proxy.js?b=w';
+import { recordUsage } from './cost.js?b=w';
 
 const NUM_WORDS = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
@@ -409,6 +410,7 @@ async function transcribeArkAudio(file, cfg, onStatus) {
       throw new Error(`方舟语音接口 ${code}: ${body}${hint}`);
     }
     const j = await r.json();
+    recordUsage(model, j.usage, cfg);
     const t = j.choices?.[0]?.message?.content || '';
     if (t.trim()) texts.push(t.trim());
   }
