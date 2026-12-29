@@ -11,7 +11,7 @@
  * split_sentences 改用哨兵字符实现，与 Python 的 re.split 结果等价。
  */
 
-import { apiHeaders } from './proxy.js?b=p';
+import { apiHeaders } from './proxy.js?b=q';
 
 const STOP_EN = new Set(`a an the and or but if then than that this these those of to in on at by for
 with about against between into through during before after above below up down out off over
@@ -155,9 +155,11 @@ const SOLVE_SYSTEM = `你是一位经验丰富的中国中学全科教师，正�
    - 填空题写答案内容，多空用 " | " 分隔；
    - 解答题/作文写完整作答过程与最终结果，可用 Markdown；
    - 听力题若无录音原文依据，answer 填 ""，并在 explanation 说明「缺少听力原文，无法确定」。
-4. explanation 用中文，说清「为什么选它」以及「其他选项为什么错」，理科题给出完整推导步骤，公式用 LaTeX 的 $...$ 包裹。
+4. explanation 用中文，说清「为什么选它」以及「其他选项为什么错」，理科题给出推导步骤，公式用 LaTeX 的 $...$ 包裹。解析要精炼：普通题 250 字以内，解答题不超过 600 字，不抄题干、不重复啰嗦。
 5. 题目信息不足（图片缺失、材料被截断）时，confidence 给低分并在 explanation 指出缺什么，不要编造。
-6. 若附图里包含原卷页面（几何图形、函数图像、表格、示意图），请结合图片作答；图形题要在 explanation 里写出从图中读到的条件（如边长、角度、坐标）。`;
+6. 若附图里包含原卷页面（几何图形、函数图像、表格、示意图），请结合图片作答；图形题要在 explanation 里写出从图中读到的条件（如边长、角度、坐标）。
+7. 填空题若要求「填序号」（如 ①②③④），必须逐项判断后把所有正确的序号全部写出（例：①②③④），一个都不能漏。
+8. answer 必须与 explanation 的最终结论完全一致：写 answer 前先对照解析复核——解析判定正确的序号/选项，answer 必须全部包含；解析判定错误的，answer 绝不能包含。两者矛盾时以解析为准修正 answer。`;
 
 /* 双模型交叉校验：主模型作答后，用校验模型审阅，降低单模型幻觉。
  * 只校验「大模型 / 本地推断」出来的答案（answer_source 为 llm 或 local），
@@ -169,7 +171,9 @@ const VERIFY_SYSTEM = `你是一位严格的阅卷校验员，正在复核另一
 2. number 必须与输入的 number 完全一致，不得改写、漏题、凭空增题。
 3. 敢于推翻：只要发现步骤、公式、结论有任何错误，verdict 必须为 "wrong"，correct_answer 填修正后的正确答案。
 4. 不盲目附和，也不鸡蛋里挑骨头：答案确实正确时 verdict 为 "correct"，correct_answer 可留空字符串。
-5. 选择题修正答案只写字母（如 "B"，多选 "ACD"）；填空题多空用 " | " 分隔；解答题给出正确结论，可用 Markdown。`;
+5. 选择题修正答案只写字母（如 "B"，多选 "ACD"）；填空题多空用 " | " 分隔；解答题给出正确结论，可用 Markdown。
+6. 必须核对 candidate_answer 与 candidate_explanation 的最终结论是否一致：尤其「填序号」类填空题是否漏写了正确的序号、答案是否与解析自相矛盾（解析说某项正确但答案没有它）。不一致必须判 "wrong"，并把与解析一致的完整正确答案写入 correct_answer。
+7. 对「填序号」填空题，逐项核对每个序号的正误，把所有正确的序号完整列出（如解析论证四项均正确，答案就必须是 ①②③④）。`;
 
 function pack(q) {
   const d = { number: q.number, section: q.section, type: q.qtype, stem: String(q.stem || '').slice(0, 3000) };
@@ -182,32 +186,147 @@ function pack(q) {
   return d;
 }
 
+/* 把字符串字面量里的裸换行/制表符转义掉，模型偶尔会输出非法控制字符 */
+function sanitizeJsonStrings(s) {
+  let out = '', inStr = false, esc = false;
+  for (const ch of s) {
+    if (inStr) {
+      if (esc) { esc = false; out += ch; }
+      else if (ch === '\\') { esc = true; out += ch; }
+      else if (ch === '"') { inStr = false; out += ch; }
+      else if (ch === '\n') out += '\\n';
+      else if (ch === '\r') out += '\\r';
+      else if (ch === '\t') out += '\\t';
+      else out += ch;
+    } else {
+      if (ch === '"') inStr = true;
+      out += ch;
+    }
+  }
+  return out;
+}
+
 /* 三级 JSON 抽取：直接 parse → 去 ```json 围栏 → 抓第一个 {...} */
 export function parseJsonLoose(text) {
-  const s = String(text || '').trim();
+  const s = String(text || '').replace(/^\uFEFF/, '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
   if (!s) return null;
   try { return JSON.parse(s); } catch { /* fall through */ }
+  try { return JSON.parse(sanitizeJsonStrings(s)); } catch { /* fall through */ }
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(s);
-  if (fenced) { try { return JSON.parse(fenced[1].trim()); } catch { /* fall through */ } }
+  if (fenced) {
+    const f = fenced[1].trim();
+    try { return JSON.parse(f); } catch { /* fall through */ }
+    try { return JSON.parse(sanitizeJsonStrings(f)); } catch { /* fall through */ }
+  }
   const a = s.indexOf('{'), b = s.lastIndexOf('}');
-  if (a >= 0 && b > a) { try { return JSON.parse(s.slice(a, b + 1)); } catch { /* ignore */ } }
+  if (a >= 0 && b > a) {
+    const cut = s.slice(a, b + 1);
+    try { return JSON.parse(cut); } catch { /* ignore */ }
+    try { return JSON.parse(sanitizeJsonStrings(cut)); } catch { /* ignore */ }
+  }
   return null;
 }
 
-async function chat(cfg, messages, onStatus) {
+/* 从模型输出里提取 results 数组：正常 parse 失败（输出超长被截断）时，
+   扫出已经写完整的 {...} 对象抢救回来，剩下的题再由调用方拆小批重试，避免整批作废。 */
+export function extractResults(raw) {
+  const s = String(raw || '');
+  const parsed = parseJsonLoose(s);
+  const arr = Array.isArray(parsed) ? parsed : (parsed?.results || parsed?.data || []);
+  if (Array.isArray(arr) && arr.length) return { results: arr, partial: false };
+
+  const keyIdx = s.indexOf('"results"');
+  let start = keyIdx >= 0 ? s.indexOf('[', keyIdx) : s.indexOf('[');
+  if (start < 0) return { results: [], partial: false };
+  const objs = [];
+  let i = start + 1;
+  while (i < s.length) {
+    const a = s.indexOf('{', i);
+    if (a < 0) break;
+    let depth = 0, inStr = false, esc = false, b = -1;
+    for (let j = a; j < s.length; j++) {
+      const ch = s[j];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}') { depth--; if (!depth) { b = j; break; } }
+    }
+    if (b < 0) break;
+    const frag = s.slice(a, b + 1);
+    let obj = null;
+    try { obj = JSON.parse(frag); } catch { try { obj = JSON.parse(sanitizeJsonStrings(frag)); } catch { /* skip */ } }
+    if (obj && obj.number !== undefined) objs.push(obj);
+    i = b + 1;
+  }
+  return { results: objs, partial: objs.length > 0 };
+}
+
+/* 兜底纠偏：解析里论证了所有序号都正确、答案却漏写时，把漏掉的序号补回去。
+   只处理纯序号答案（如 ①②③④），且只在这道题的序号在解析里逐项有明确肯定结论时才动手。 */
+export function reconcileComboAnswer(q) {
+  const CIR = '①②③④⑤⑥⑦⑧⑨⑩';
+  const ans = String(q.answer || '').trim();
+  const expl = String(q.explanation || '');
+  if (!expl || !ans) return false;
+  if (!new RegExp('^[' + CIR + ']+$').test(ans)) return false;
+  /* 题干里列出的序号（最多到 ⑩） */
+  const stemItems = [...new Set((String(q.stem || '') + ' ' + (q.options || []).map(o => o.text).join(' ')).match(new RegExp('[' + CIR + ']', 'g')) || [])];
+  if (stemItems.length < 2) return false;
+  const items = stemItems.sort((a, b) => CIR.indexOf(a) - CIR.indexOf(b));
+  /* 在解析中找每个序号分段的结论 */
+  const pos = items.map(it => expl.indexOf(it));
+  if (pos.some(p => p < 0)) return false;
+  const order = items.map((it, k) => [it, pos[k]]).sort((a, b) => a[1] - b[1]);
+  const verdict = {};
+  for (let k = 0; k < order.length; k++) {
+    const [it, p] = order[k];
+    const end = k + 1 < order.length ? order[k + 1][1] : expl.length;
+    const seg = expl.slice(p, Math.min(end, p + 400));
+    const neg = /(错误|不正确|不成立|不对|有误|矛盾|排除|舍去|不合题意|错)/.test(seg);
+    const positive = /(正确|成立|符合|无误)/.test(seg);
+    verdict[it] = positive && !neg;
+  }
+  const shouldInclude = items.filter(it => verdict[it]);
+  if (shouldInclude.length <= new Set(ans.split('')).size) return false;
+  const cur = new Set(ans.split(''));
+  const missing = shouldInclude.filter(it => !cur.has(it));
+  if (!missing.length) return false;
+  const fixed = items.filter(it => cur.has(it) || verdict[it]).join('');
+  if (fixed === ans) return false;
+  q.answer = fixed;
+  q.answer_source = q.answer_source || 'llm';
+  q.verify_note = (q.verify_note ? q.verify_note + ' ' : '') + `【一致性修正】解析论证 ${shouldInclude.join('')} 均正确，答案补全为 ${fixed}。`;
+  return true;
+}
+
+async function chatFull(cfg, messages, maxTokens = 8192) {
   const url = (cfg.baseUrl || 'https://ark.cn-beijing.volces.com/api/v3').replace(/\/$/, '') + '/chat/completions';
-  /* 方舟的 thinking 模型默认开「深度思考」：6 道题能思考好几分钟，代理 3 分钟就断连（表现为「本批解答失败」）。
-     关掉深度思考、限制 max_tokens，一次几秒就回来。 */
-  const body = { model: cfg.model || 'doubao-seed-1-6-250615', messages, temperature: cfg.temperature ?? 0.2,
-                 thinking: { type: 'disabled' }, max_tokens: 6000 };
-  const r = await fetch(url, {
-    method: 'POST',
-    headers: apiHeaders(cfg),
-    body: JSON.stringify(body),
-  });
-  if (!r.ok) throw new Error(`大模型接口 ${r.status}: ${(await r.text()).slice(0, 300)}`);
+  /* 方舟的 thinking 模型默认开「深度思考」：思考好几分钟，代理 3 分钟就断连。
+     关掉深度思考、提高 max_tokens 防解析被截断，一次几秒就回来。 */
+  const build = mt => ({ model: cfg.model || 'doubao-seed-1-6-250615', messages, temperature: cfg.temperature ?? 0.2,
+                         thinking: { type: 'disabled' }, max_tokens: mt });
+  let r = await fetch(url, { method: 'POST', headers: apiHeaders(cfg), body: JSON.stringify(build(maxTokens)) });
+  if (!r.ok) {
+    const errText = await r.text();
+    /* 某些模型上限更低：退回 4096 再试一次 */
+    if (r.status === 400 && /max_tokens|maximum|超出/i.test(errText) && maxTokens > 4096) {
+      r = await fetch(url, { method: 'POST', headers: apiHeaders(cfg), body: JSON.stringify(build(4096)) });
+      if (!r.ok) throw new Error(`大模型接口 ${r.status}: ${(await r.text()).slice(0, 300)}`);
+    } else {
+      throw new Error(`大模型接口 ${r.status}: ${errText.slice(0, 300)}`);
+    }
+  }
   const j = await r.json();
-  return j.choices?.[0]?.message?.content || '';
+  return { content: j.choices?.[0]?.message?.content || '', finish: j.choices?.[0]?.finish_reason || '' };
+}
+
+async function chat(cfg, messages, maxTokens) {
+  return (await chatFull(cfg, messages, maxTokens)).content;
 }
 
 
@@ -238,23 +357,27 @@ export async function visionOcr(dataUrl, cfg) {
   return j.choices?.[0]?.message?.content || '';
 }
 
-/* 分批作答，按大题排序以节省 token（同组题目共享材料） */
-export async function llmSolve(questions, cfg, batch = 6, onStatus) {
+/* 分批作答，按大题排序以节省 token（同组题目共享材料）。
+   批大小默认 3：一次 6 题解析太长会被 max_tokens 截断（非法 JSON）。
+   即使仍被截断，也先抢救已写完整的题，剩下没答的再拆小批重试。 */
+export async function llmSolve(questions, cfg, batch = 3, onStatus) {
   const todo = questions.filter(q => q.needs_llm && q.qtype !== 'essay');
   const stats = { solved: 0, failed: 0, batches: 0 };
   if (!todo.length) return stats;
   const sorted = [...todo].sort((a, b) => (a.section || '').localeCompare(b.section || '') || a.seq - b.seq);
-  /* 自适应批大小：整批失败就减半重试，小到 1 道题还失败才记失败，避免「一批失败全批落空」 */
-  let i = 0, size = batch;
-  while (i < sorted.length) {
-    const part = sorted.slice(i, i + size);
-    onStatus?.(`大模型作答 ${i + 1}-${i + part.length} / ${sorted.length}`);
+  let pending = [...sorted];
+  let size = Math.max(1, Math.min(batch, 3));
+  while (pending.length) {
+    const part = pending.slice(0, size);
+    onStatus?.(`大模型作答（剩余 ${pending.length} 题，本批 ${part.length} 题）`);
     try {
-      const raw = await chat(cfg, buildSolveMessages(part));
-      const parsed = parseJsonLoose(raw);
-      const results = parsed?.results || parsed?.data || [];
-      if (!results.length) throw new Error('模型返回的内容不是合法 JSON（可能被截断）');
+      const { content, finish } = await chatFull(cfg, buildSolveMessages(part));
+      const { results, partial } = extractResults(content);
+      if (!results.length) {
+        throw new Error(finish === 'length' ? '模型回答超长被截断' : '模型返回的内容不是合法 JSON（可能被截断）');
+      }
       const byNum = new Map(results.map(r => [String(r.number), r]));
+      const done = new Set();
       for (const q of part) {
         const r = byNum.get(String(q.number));
         if (!r) continue;
@@ -262,20 +385,30 @@ export async function llmSolve(questions, cfg, batch = 6, onStatus) {
           q.answer = String(r.answer).trim();
           q.answer_source = 'llm';
           q.needs_llm = false;
+          if (r.explanation) q.explanation = String(r.explanation);
+          if (r.confidence !== undefined) q.llm_confidence = Number(r.confidence) || 0;
+          if (Array.isArray(r.knowledge_points)) q.knowledge_points = r.knowledge_points;
+          reconcileComboAnswer(q);
+          done.add(q);
+          stats.solved++;
+        } else if (r.explanation) {
+          q.explanation = String(r.explanation);
         }
-        if (r.explanation) q.explanation = String(r.explanation);
-        if (r.confidence !== undefined) q.llm_confidence = Number(r.confidence) || 0;
-        if (Array.isArray(r.knowledge_points)) q.knowledge_points = r.knowledge_points;
-        stats.solved++;
       }
+      if (!done.size) throw new Error(partial ? '截断前没有完整题目' : '返回结果未匹配到题号');
       stats.batches++;
-      i += part.length;
-      size = batch;                                   // 成功就恢复原批大小
+      pending = pending.filter(q => !done.has(q));
+      /* 整批都答上 → 恢复常规批大小；只答上一部分 → 缩小批大小再问剩下的 */
+      size = done.size === part.length ? Math.max(1, Math.min(batch, 3)) : Math.max(1, Math.floor(size / 2));
     } catch (e) {
-      if (size > 1) { size = Math.max(1, Math.floor(size / 2)); onStatus?.(`⚠ 本批作答失败（${e.message}），改为每批 ${size} 题重试`); continue; }
+      if (size > 1) {
+        size = Math.max(1, Math.floor(size / 2));
+        onStatus?.(`⚠ 本批作答失败（${e.message}），改为每批 ${size} 题重试`);
+        continue;
+      }
       stats.failed += 1;
       onStatus?.(`⚠ 第 ${part[0]?.number} 题作答失败：${e.message}`);
-      i += 1;
+      pending.shift();
     }
   }
   return stats;
@@ -285,13 +418,33 @@ export async function llmSolve(questions, cfg, batch = 6, onStatus) {
 /* 组装「带图作答」的 messages：几何图形、函数图像、表格这些读不出文字，把原卷页面图一起发给视觉模型看 */
 function buildSolveMessages(part) {
   const imgs = [...new Set(part.map(q => q.page_img).filter(Boolean))].slice(0, 3);
-  const payload = JSON.stringify({ questions: part.map(pack) });
+  /* 同一篇材料挂在多道题上会重复发给模型，浪费上下文又容易让模型混乱：
+     本批有 ≥2 题共用同一段 passage 时，只在顶层 shared_passage 发一次 */
+  const shared = {};
+  const items = part.map(q => {
+    const d = pack(q);
+    const pas = String(q.passage || '');
+    if (pas.length > 80) {
+      const used = part.filter(x => String(x.passage || '') === pas).length;
+      if (used >= 2) {
+        const key = 'P' + (Object.keys(shared).find(k => shared[k] === pas)?.slice(1) ?? Object.keys(shared).length + 1);
+        shared[key] = pas.slice(0, 6000);
+        delete d.passage;
+        d.shared_passage = key;
+      }
+    }
+    return d;
+  });
+  const body = { questions: items };
+  if (Object.keys(shared).length) body.shared_passage = shared;
+  const payload = JSON.stringify(body);
+  const extra = '\n\n若题目带 shared_passage 字段，表示该题的材料在顶层 shared_passage 中，请结合材料作答。';
   const userMsg = imgs.length
     ? { role: 'user', content: [
-        { type: 'text', text: payload + '\n\n附图是这些题目所在的原卷页面（按顺序给出）：遇到几何图形、函数图像、表格、看图题，请直接看图作答。' },
+        { type: 'text', text: payload + extra + '\n\n附图是这些题目所在的原卷页面（按顺序给出）：遇到几何图形、函数图像、表格、看图题，请直接看图作答。' },
         ...imgs.map(u => ({ type: 'image_url', image_url: { url: u } })),
       ] }
-    : { role: 'user', content: payload };
+    : { role: 'user', content: payload + extra };
   return [{ role: 'system', content: SOLVE_SYSTEM }, userMsg];
 }
 
@@ -320,19 +473,18 @@ export async function retryUnsolved(questions, cfg, { maxTry = 3, onStatus } = {
     let got = false;
     for (let k = 0; k < maxTry && !got; k++) {
       try {
-        const raw = await chat(cfg, buildSolveMessages([q]));
-        const parsed = parseJsonLoose(raw);
-        const rs = parsed?.results || parsed?.data || [];
+        const { content, finish } = await chatFull(cfg, buildSolveMessages([q]));
+        const { results: rs } = extractResults(content);
         const r = rs.find(x => String(x.number) === String(q.number)) || rs[0];
+        if (!r && finish === 'length') throw new Error('模型回答超长被截断');
         let ans = r && r.answer !== undefined ? String(r.answer).trim() : '';
         if (!ans) throw new Error('模型没给出有效答案');
         let expl = String(r?.explanation || q.explanation || '');
         /* 复核：同一模型（若配了校验模型则用校验模型）再确认一遍 */
         try {
           const vc = { ...cfg, model: cfg.verifyModel || cfg.model };
-          const vraw = await chat(vc, buildVerifyMessages([{ ...q, _candAnswer: ans, explanation: expl }]));
-          const vp = parseJsonLoose(vraw);
-          const vr = (vp?.results || vp?.data || [])[0];
+          const vraw = await chat(vc, buildVerifyMessages([{ ...q, _candAnswer: ans, explanation: expl }]), 4096);
+          const vr = extractResults(vraw).results[0];
           if (vr) {
             if (String(vr.verdict || '').toLowerCase() === 'wrong' && String(vr.correct_answer || '').trim()) {
               ans = String(vr.correct_answer).trim();
@@ -345,6 +497,7 @@ export async function retryUnsolved(questions, cfg, { maxTry = 3, onStatus } = {
         q.needs_llm = false;
         q.retry_ok = true;
         if (expl) q.explanation = expl;
+        reconcileComboAnswer(q);
         got = true;
         stats.rescued++;
       } catch (e) {
@@ -365,33 +518,37 @@ export async function retryUnsolved(questions, cfg, { maxTry = 3, onStatus } = {
 /* 双模型交叉校验：主模型作答后，用校验模型复核，降低单模型幻觉。
  * 只校验「大模型 / 本地推断」出来的答案（answer_source 为 llm 或 local），
  * 卷面已印的参考答案（answer_key / printed）是标准答案，无需复核。 */
-export async function verifySolve(questions, cfg, batch = 6, onStatus) {
+export async function verifySolve(questions, cfg, batch = 3, onStatus) {
   if (!cfg.verifyModel) return { checked: 0, corrected: 0, failed: 0 };
   const todo = questions.filter(q => q.answer
     && (q.answer_source === 'llm' || q.answer_source === 'local'));
-  const stats = { checked: 0, corrected: 0, failed: 0 };
+  const stats = { checked: 0, corrected: 0, fixed: 0, failed: 0 };
   if (!todo.length) return stats;
   const vcfg = { ...cfg, model: cfg.verifyModel };   // 校验模型与主模型同厂商同 Key，只换 model
   const sorted = [...todo].sort((a, b) => (a.section || '').localeCompare(b.section || '') || a.seq - b.seq);
-  for (let i = 0; i < sorted.length; i += batch) {
-    const part = sorted.slice(i, i + batch);
-    onStatus?.(`交叉校验 ${i + 1}-${i + part.length} / ${sorted.length}`);
+  let pending = [...sorted];
+  let size = Math.max(1, Math.min(batch, 3));
+  while (pending.length) {
+    const part = pending.slice(0, size);
+    onStatus?.(`交叉校验（剩余 ${pending.length} 题，本批 ${part.length} 题）`);
     try {
       const payload = part.map(q => ({
         ...pack(q),
         candidate_answer: String(q.answer || ''),
         candidate_explanation: String(q.explanation || '').slice(0, 3000),
       }));
-      const raw = await chat(vcfg, [
+      const { content: raw, finish } = await chatFull(vcfg, [
         { role: 'system', content: VERIFY_SYSTEM },
         { role: 'user', content: JSON.stringify({ questions: payload }) },
-      ]);
-      const parsed = parseJsonLoose(raw);
-      const results = parsed?.results || parsed?.data || [];
+      ], 6144);
+      const { results } = extractResults(raw);
+      if (!results.length) throw new Error(finish === 'length' ? '校验回答超长被截断' : '校验返回不是合法 JSON');
       const byNum = new Map(results.map(r => [String(r.number), r]));
+      let touched = 0;
       for (const q of part) {
         const r = byNum.get(String(q.number));
         if (!r) continue;
+        touched++;
         stats.checked++;
         if (String(r.verdict).toLowerCase() === 'wrong') {
           const fix = String(r.correct_answer || '').trim();
@@ -403,10 +560,20 @@ export async function verifySolve(questions, cfg, batch = 6, onStatus) {
           if (r.explanation) q.verify_note = String(r.explanation);
         }
         if (r.confidence !== undefined) q.verify_confidence = Number(r.confidence) || 0;
+        if (reconcileComboAnswer(q)) { q.verified = 'corrected'; stats.fixed++; }
       }
+      if (!touched) throw new Error('校验结果未匹配到题号');
+      pending = pending.filter(q => !byNum.has(String(q.number)));
+      size = touched === part.length ? Math.max(1, Math.min(batch, 3)) : Math.max(1, Math.floor(size / 2));
     } catch (e) {
-      stats.failed += part.length;
-      onStatus?.(`⚠ 本批校验失败：${e.message}`);
+      if (size > 1) {
+        size = Math.max(1, Math.floor(size / 2));
+        onStatus?.(`⚠ 本批校验失败（${e.message}），改为每批 ${size} 题重试`);
+        continue;
+      }
+      stats.failed += 1;
+      onStatus?.(`⚠ 第 ${part[0]?.number} 题校验失败：${e.message}`);
+      pending.shift();
     }
   }
   return stats;

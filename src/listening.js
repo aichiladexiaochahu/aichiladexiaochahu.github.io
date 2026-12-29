@@ -9,7 +9,7 @@
  * 对齐策略逐条移植自 Python 版 app/pipeline/listening.py，行为保持一致。
  */
 
-import { apiHeaders } from './proxy.js?b=p';
+import { apiHeaders } from './proxy.js?b=q';
 
 const NUM_WORDS = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,

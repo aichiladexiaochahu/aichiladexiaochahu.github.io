@@ -4,15 +4,15 @@
  * 所以每页 OCR 完成后立刻把画布转成压缩 JPEG dataURL（用于「原图」页与原题截图），
  * 然后释放原始画布引用，让 GC 能回收。
  */
-import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=p';
-import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=p';
+import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=q';
+import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=q';
 import {
   alignToQuestions, detectGroups, segmentsToSrt, segmentsFromText,
   transcribeBrowser, transcribeApi, decodeAudioTo16k,
-} from './listening.js?b=p';
-import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr } from './solver.js?b=p';
-import * as EXP from './export.js?b=p';
-import { PROXY, apiHeaders } from './proxy.js?b=p';
+} from './listening.js?b=q';
+import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr } from './solver.js?b=q';
+import * as EXP from './export.js?b=q';
+import { PROXY, apiHeaders } from './proxy.js?b=q';
 
 /* ------------------------------------------------------------ 状态 */
 const S = {
@@ -366,7 +366,7 @@ async function run() {
     let llmStats = { solved: 0, failed: 0, batches: 0 };
     if (hasKey() && stats.need_llm > 0) {
       stage(`用大模型补全 ${stats.need_llm} 道题…`, 93);
-      try { llmStats = await llmSolve(res.questions, S.cfg, 6, m => stage(m, undefined)); }
+      try { llmStats = await llmSolve(res.questions, S.cfg, 3, m => stage(m, undefined)); }
       catch (e) { log('⚠ 大模型作答失败：' + e.message); }
     }
 
@@ -388,7 +388,7 @@ async function run() {
     let verifyStats = { checked: 0, corrected: 0, failed: 0 };
     if (S.cfg.verifyEnabled && S.cfg.verifyModel && hasKey()) {
       stage('用校验模型复核答案…', 96);
-      try { verifyStats = await verifySolve(res.questions, S.cfg, 6, m => stage(m, undefined)); }
+      try { verifyStats = await verifySolve(res.questions, S.cfg, 3, m => stage(m, undefined)); }
       catch (e) { log('⚠ 交叉校验失败：' + e.message); }
       if (verifyStats.checked) {
         log(`交叉校验：复核 ${verifyStats.checked} 题，纠错 ${verifyStats.corrected} 题，失败 ${verifyStats.failed}`);
@@ -813,11 +813,11 @@ function bind() {
     toast(`正在用大模型作答 ${todo.length} 题…`);
     show('stepProgress'); stage('大模型作答…', 10);
     try {
-      const st = await llmSolve(S.result.questions, S.cfg, 6, m => stage(m, undefined));
+      const st = await llmSolve(S.result.questions, S.cfg, 3, m => stage(m, undefined));
       S.result.meta.stats.llm = st;
       if (S.cfg.verifyEnabled && S.cfg.verifyModel) {
         stage('用校验模型复核…', 60);
-        const vs = await verifySolve(S.result.questions, S.cfg, 6, m => stage(m, undefined));
+        const vs = await verifySolve(S.result.questions, S.cfg, 3, m => stage(m, undefined));
         S.result.meta.stats.verify = vs;
       }
       stage(`完成：作答 ${st.solved} 题，失败 ${st.failed}`, 100);
