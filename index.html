@@ -7,7 +7,7 @@
 <meta name="description" content="拍照或上传试卷，自动识别题目、解析听力、回填答案，全部在浏览器本地完成">
 <title>试卷智能解析 · 浏览器版</title>
 <!-- 资源一律用相对路径：在根路径和子路径两种部署形态下都能正常工作 -->
-<link id="cssLink" rel="stylesheet" href="./src/style.css?v=w">
+<link id="cssLink" rel="stylesheet" href="./src/style.css?v=x">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📝</text></svg>">
@@ -144,7 +144,7 @@
 <!-- ================= 设置抽屉 ================= -->
 <div id="drawer" class="drawer hidden" role="dialog" aria-label="设置">
   <div class="drawer-in">
-    <div class="drawer-h"><h3>设置 <small style="font-weight:400;opacity:.5;font-size:12px">v2026-12-28w</small></h3><button id="btnCloseDrawer" class="icon-btn">✕</button></div>
+    <div class="drawer-h"><h3>设置 <small style="font-weight:400;opacity:.5;font-size:12px">v2026-12-28x</small></h3><button id="btnCloseDrawer" class="icon-btn">✕</button></div>
     <div class="drawer-b">
       <h4>识别精度</h4>
       <label class="chk row"><input type="checkbox" id="optBoost" checked>
@@ -201,8 +201,14 @@
       <label class="row">语音模型<input id="cfgAsr" type="text" placeholder="该厂商的语音模型 ID，没有就留空"></label>
       <label class="row">语音接口路径<input id="cfgAsrPath" type="text" placeholder="/audio/transcriptions"></label>
       <label class="row">API Key<input id="cfgKey" type="password" placeholder="原样粘贴，不限格式" autocomplete="off"></label>
-      <label class="row">自定义输入单价<input id="cfgPriceIn" type="text" inputmode="decimal" placeholder="元/百万 tokens，留空用内置参考价"></label>
-      <label class="row">自定义输出单价<input id="cfgPriceOut" type="text" inputmode="decimal" placeholder="元/百万 tokens，留空用内置参考价"></label>
+      <h4>费用估算单价（元/百万 tokens，留空用内置参考价）</h4>
+      <p class="hint">三个模型可以分别填；只用于页面上的费用估算，不影响实际扣费。</p>
+      <label class="row">主模型 · 输入单价<input id="cfgPriceIn" type="text" inputmode="decimal" placeholder="如 6"></label>
+      <label class="row">主模型 · 输出单价<input id="cfgPriceOut" type="text" inputmode="decimal" placeholder="如 30"></label>
+      <label class="row">校验模型 · 输入单价<input id="cfgVerifyPriceIn" type="text" inputmode="decimal" placeholder="留空用内置参考价"></label>
+      <label class="row">校验模型 · 输出单价<input id="cfgVerifyPriceOut" type="text" inputmode="decimal" placeholder="留空用内置参考价"></label>
+      <label class="row">三号模型 · 输入单价<input id="cfgThirdPriceIn" type="text" inputmode="decimal" placeholder="留空用内置参考价"></label>
+      <label class="row">三号模型 · 输出单价<input id="cfgThirdPriceOut" type="text" inputmode="decimal" placeholder="留空用内置参考价"></label>
       <div class="actions row2">
         <button id="btnSaveCfg" class="btn primary sm">保存</button>
         <button id="btnTestCfg" class="btn sm">测试连通</button>
@@ -246,7 +252,7 @@
   }
   function boot() {
     n++;
-    import('./src/app.js?b=w-' + n).catch(function (e) {
+    import('./src/app.js?b=x-' + n).catch(function (e) {
       if (n >= MAX) return giveUp(e);
       setTimeout(boot, 700 * n);
     });

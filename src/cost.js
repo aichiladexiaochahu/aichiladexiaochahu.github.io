@@ -19,14 +19,43 @@ export const PRICE_TABLE = [
 ];
 const FALLBACK = { name: '未知模型', in: 0, out: 0, cached: 0, unknown: true };
 
-export function priceOf(model, custom) {
+/* 找这个模型对应的自定义单价：按 主模型 / 校验模型 / 三号模型 三个角色分别匹配 */
+function customPrices(model, cfg) {
+  if (!cfg) return null;
+  const m = String(model || '').trim().toLowerCase();
+  const eq = v => v && String(v).trim().toLowerCase() === m;
+  const pick = (pin, pout) => {
+    const ci = Number(pin), co = Number(pout);
+    const hasIn = pin !== '' && pin !== undefined && isFinite(ci) && ci >= 0;
+    const hasOut = pout !== '' && pout !== undefined && isFinite(co) && co >= 0;
+    /* 只填了一边时，另一边沿用内置参考价（没有参考价则按 0） */
+    return (hasIn || hasOut) ? { in: hasIn ? ci : undefined, out: hasOut ? co : undefined } : null;
+  };
+  /* 先找出这个模型在配置里担任哪些角色（三号 / 校验 / 主模型，可能同一模型兼两职） */
+  const roles = [];
+  if (cfg.thirdModel && eq(cfg.thirdModel)) roles.push(['thirdPriceIn', 'thirdPriceOut']);
+  if (cfg.verifyModel && eq(cfg.verifyModel)) roles.push(['verifyPriceIn', 'verifyPriceOut']);
+  if (cfg.model && eq(cfg.model)) roles.push(['priceIn', 'priceOut']);
+  if (roles.length) {
+    for (const [a, b] of roles) {
+      const c = pick(cfg[a], cfg[b]);
+      if (c) return c;
+    }
+    /* 命中了角色但该角色单价留空 → 用内置参考价，绝不套用别的模型单价 */
+    return null;
+  }
+  /* 没按角色匹配上（例如识图用了别的模型）：退回主模型单价 */
+  return pick(cfg.priceIn, cfg.priceOut);
+}
+
+export function priceOf(model, cfg) {
   const m = String(model || '');
-  const ci = Number(custom?.priceIn), co = Number(custom?.priceOut);
-  const hasCustom = custom && custom.priceIn !== '' && custom.priceIn !== undefined && isFinite(ci) && ci >= 0
-    && custom.priceOut !== '' && custom.priceOut !== undefined && isFinite(co) && co >= 0;
-  const preset = PRICE_TABLE.find(p => p.re.test(m));
-  if (hasCustom) return { ...(preset || FALLBACK), in: ci, out: co, cached: preset?.cached ?? ci * 0.2, unknown: false };
-  return preset || FALLBACK;
+  const preset = PRICE_TABLE.find(p => p.re.test(m)) || FALLBACK;
+  const c = customPrices(model, cfg);
+  if (!c) return preset;
+  const cin = c.in !== undefined ? c.in : preset.in;
+  const cout = c.out !== undefined ? c.out : preset.out;
+  return { ...preset, in: cin, out: cout, cached: preset.unknown ? cin * 0.2 : (preset.cached !== undefined ? Math.min(preset.cached, cin) : cin * 0.2), unknown: false };
 }
 
 /* 全局累计用量：每次解析开始前调用 resetUsage() */

@@ -11,8 +11,8 @@
  * split_sentences 改用哨兵字符实现，与 Python 的 re.split 结果等价。
  */
 
-import { apiHeaders } from './proxy.js?b=w';
-import { recordUsage } from './cost.js?b=w';
+import { apiHeaders } from './proxy.js?b=x';
+import { recordUsage } from './cost.js?b=x';
 
 const STOP_EN = new Set(`a an the and or but if then than that this these those of to in on at by for
 with about against between into through during before after above below up down out off over

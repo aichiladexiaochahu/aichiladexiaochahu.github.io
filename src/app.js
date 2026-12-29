@@ -4,16 +4,16 @@
  * 所以每页 OCR 完成后立刻把画布转成压缩 JPEG dataURL（用于「原图」页与原题截图），
  * 然后释放原始画布引用，让 GC 能回收。
  */
-import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=w';
-import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=w';
+import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=x';
+import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=x';
 import {
   alignToQuestions, detectGroups, segmentsToSrt, segmentsFromText,
   transcribeBrowser, transcribeApi, decodeAudioTo16k,
-} from './listening.js?b=w';
-import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr, thirdCheck, debateDisputed } from './solver.js?b=w';
-import { resetUsage, usageLine, USAGE } from './cost.js?b=w';
-import * as EXP from './export.js?b=w';
-import { PROXY, apiHeaders } from './proxy.js?b=w';
+} from './listening.js?b=x';
+import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr, thirdCheck, debateDisputed } from './solver.js?b=x';
+import { resetUsage, usageLine, USAGE } from './cost.js?b=x';
+import * as EXP from './export.js?b=x';
+import { PROXY, apiHeaders } from './proxy.js?b=x';
 
 /* ------------------------------------------------------------ 状态 */
 const S = {
@@ -52,7 +52,8 @@ function loadCfg() {
               model: 'doubao-seed-2-1-pro-260915', asrModel: '', asrPath: '', provider: 'ark',
               upstream: 'ark', verifyModel: '', verifyEnabled: false, vision: false,
               thirdModel: '', thirdBaseUrl: '', thirdApiKey: '', thirdUpstream: '',
-              priceIn: '', priceOut: '',
+              priceIn: '', priceOut: '', verifyPriceIn: '', verifyPriceOut: '',
+              thirdPriceIn: '', thirdPriceOut: '',
               apiKey: '', boost: true, langs: 'chi_sim+eng',
               whisper: 'Xenova/whisper-tiny', mirror: true };
   try { Object.assign(d, JSON.parse(localStorage.getItem('ps_cfg') || '{}')); } catch { /* ignore */ }
@@ -171,6 +172,10 @@ function openDrawer() {
   $('#cfgAsrPath').value = S.cfg.asrPath || '/audio/transcriptions';
   $('#cfgPriceIn').value = S.cfg.priceIn || '';
   $('#cfgPriceOut').value = S.cfg.priceOut || '';
+  $('#cfgVerifyPriceIn').value = S.cfg.verifyPriceIn || '';
+  $('#cfgVerifyPriceOut').value = S.cfg.verifyPriceOut || '';
+  $('#cfgThirdPriceIn').value = S.cfg.thirdPriceIn || '';
+  $('#cfgThirdPriceOut').value = S.cfg.thirdPriceOut || '';
   $('#cfgVerifyModel').value = S.cfg.verifyModel || '';
   $('#cfgThirdModel').value = S.cfg.thirdModel || '';
   $('#cfgThirdBase').value = S.cfg.thirdBaseUrl || '';
@@ -841,6 +846,10 @@ function bind() {
     S.cfg.thirdUpstream = $('#cfgThirdUpstream').value;
     S.cfg.priceIn = $('#cfgPriceIn').value.trim();
     S.cfg.priceOut = $('#cfgPriceOut').value.trim();
+    S.cfg.verifyPriceIn = $('#cfgVerifyPriceIn').value.trim();
+    S.cfg.verifyPriceOut = $('#cfgVerifyPriceOut').value.trim();
+    S.cfg.thirdPriceIn = $('#cfgThirdPriceIn').value.trim();
+    S.cfg.thirdPriceOut = $('#cfgThirdPriceOut').value.trim();
     S.cfg.verifyEnabled = $('#cfgVerify').checked;
     S.cfg.vision = $('#cfgVision').checked;
     S.cfg.boost = $('#optBoost').checked;
