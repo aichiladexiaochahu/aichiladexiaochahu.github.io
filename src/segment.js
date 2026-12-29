@@ -70,6 +70,16 @@ export function inferType(text, hasOptions, section = '') {
   return 'other';
 }
 
+/* 这道题是否可能依赖「同页/上一页的共享材料」？ */
+export function needsContext(q) {
+  if (!q || q.qtype === 'listening') return false;
+  const sec = String(q.section || '');
+  const stem = String(q.stem || '');
+  if (/(阅读|完形|语法填空|选词|七选五|七选六|六选四|短文|语篇|语言文字运用|语用|reading|cloze|passage)/i.test(sec)) return true;
+  if (/(阅读(下面|下列|以下)?的?(短文|材料|文本|文章)|阅读材料|根据(上文|下文|材料|短文|文章|文本)|文中|原文|passage|according to the (passage|text)|read the (passage|text))/i.test(stem)) return true;
+  return false;
+}
+
 /* ------------------------------------------------------------------ 行模型 */
 export function toLines(pages) {
   const out = [];
@@ -531,7 +541,7 @@ export function segmentPages(pages, pageSizes = {}) {
     return (a.page - b.page) || ((a.bbox?.[1] ?? 0) - (b.bbox?.[1] ?? 0));
   });
 
-  /* 给没有自带材料的题补「原文语境」：阅读、完形、六选四、语法填空的短文常在
+/* 给没有自带材料的题补「原文语境」：阅读、完形、六选四、语法填空的短文常在
      上一页或本页，不补的话模型只能看到孤立的选项/半句话，会按规则留空不答
      （表现为「未作答」）。 */
   const pageLines = new Map();
@@ -542,6 +552,9 @@ export function segmentPages(pages, pageSizes = {}) {
   const pageText = pg => (pageLines.get(pg) || []).map(l => l.text).join('\n');
   for (const q of questions) {
     if (q.passage && q.passage.length > 120) continue;
+    /* 只有阅读/完形/语法填空/选词等共享材料的题才补「同页上下文」；
+       数学填空、选择、解答题本身题干是完整的，补了会把上下五六道题全贴进来。 */
+    if (!needsContext(q)) continue;
     const ls = pageLines.get(q.page) || [];
     let cur = '';
     if (ls.length) {
