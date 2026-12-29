@@ -4,15 +4,15 @@
  * 所以每页 OCR 完成后立刻把画布转成压缩 JPEG dataURL（用于「原图」页与原题截图），
  * 然后释放原始画布引用，让 GC 能回收。
  */
-import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=t';
-import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=t';
+import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=u';
+import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=u';
 import {
   alignToQuestions, detectGroups, segmentsToSrt, segmentsFromText,
   transcribeBrowser, transcribeApi, decodeAudioTo16k,
-} from './listening.js?b=t';
-import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr, thirdCheck, debateDisputed } from './solver.js?b=t';
-import * as EXP from './export.js?b=t';
-import { PROXY, apiHeaders } from './proxy.js?b=t';
+} from './listening.js?b=u';
+import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr, thirdCheck, debateDisputed } from './solver.js?b=u';
+import * as EXP from './export.js?b=u';
+import { PROXY, apiHeaders } from './proxy.js?b=u';
 
 /* ------------------------------------------------------------ 状态 */
 const S = {
@@ -738,7 +738,7 @@ function mathHtml(raw) {
 
 function firstLine(s) {
   const t = String(s || '').replace(/\r/g, '').split('\n').map(x => x.trim()).filter(Boolean)[0] || '';
-  return t.replace(/^#{1,6}\s*/, '').replace(/[*`$#>]/g, '').replace(/\\[a-zA-Z]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 46);
+  return t.replace(/^#{1,6}\s*/, '').replace(/[*`$#>]/g, '').replace(/\\[a-zA-Z]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 110);
 }
 function srcName(s) {
   return { printed: '卷面已印', answer_key: '卷面参考答案', llm: '大模型', local: '本地推断', manual: '手动填写' }[s] || s || '';

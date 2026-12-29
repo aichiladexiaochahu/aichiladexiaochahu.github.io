@@ -130,7 +130,7 @@ textarea:focus{outline:2px solid #c7d2fe;border-color:transparent}
 .qno{background:var(--pri);color:#fff;border-radius:7px;min-width:26px;height:24px;
   display:flex;align-items:center;justify-content:center;font-size:12.5px;font-weight:700;flex:none;padding:0 6px}
 .qno.sub{background:#748ffc}
-.qtitle{flex:1;min-width:0;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qtitle{flex:1;min-width:0;font-size:13.5px;line-height:1.38;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
 .qtag{font-size:10.5px;padding:2px 7px;border-radius:99px;background:#eef1f8;color:var(--sub);flex:none}
 .qtag.ans{background:#e6f4ea;color:var(--ok);font-weight:700}
 .qtag.noans{background:#fff4e6;color:var(--warn)}
