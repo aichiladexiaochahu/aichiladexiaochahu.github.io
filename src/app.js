@@ -4,15 +4,15 @@
  * 所以每页 OCR 完成后立刻把画布转成压缩 JPEG dataURL（用于「原图」页与原题截图），
  * 然后释放原始画布引用，让 GC 能回收。
  */
-import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=s';
-import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=s';
+import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=t';
+import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=t';
 import {
   alignToQuestions, detectGroups, segmentsToSrt, segmentsFromText,
   transcribeBrowser, transcribeApi, decodeAudioTo16k,
-} from './listening.js?b=s';
-import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr, thirdCheck, debateDisputed } from './solver.js?b=s';
-import * as EXP from './export.js?b=s';
-import { PROXY, apiHeaders } from './proxy.js?b=s';
+} from './listening.js?b=t';
+import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr, thirdCheck, debateDisputed } from './solver.js?b=t';
+import * as EXP from './export.js?b=t';
+import { PROXY, apiHeaders } from './proxy.js?b=t';
 
 /* ------------------------------------------------------------ 状态 */
 const S = {
@@ -516,11 +516,23 @@ function renderQuestions() {
   if (!shown) box.innerHTML = '<p class="hint" style="text-align:center;padding:20px">没有符合筛选条件的题目</p>';
 }
 
+/* 题目头部右侧的答案简介：短答案直接写出来，证明题写「详见证明」，长答案写「详见过程」 */
+function answerBrief(q) {
+  const raw = String(q.answer || '').trim();
+  if (!raw) return '未作答';
+  const stem = String(q.stem || '');
+  const flat = EXP.latexToUnicode(raw).replace(/\s+/g, ' ').trim();
+  if (/证明|求证|试证/.test(stem) || /^(证明|求证|试证)[：:，,\s]/.test(flat)) return '详见证明';
+  const hasSteps = raw.includes('\n') || /(综上所述|故得证|所以|因此)/.test(flat) && flat.length > 24;
+  if (q.qtype === 'essay' || hasSteps || flat.length > 18) return '详见过程';
+  return flat.slice(0, 18);
+}
+
 function renderQ(q) {
   const item = document.createElement('div');
   item.className = 'qitem';
   const tagCls = q.answer ? (q.answer_source === 'llm' ? 'qtag llm' : 'qtag ans') : 'qtag noans';
-  const tagTxt = q.answer ? (firstLine(q.answer) || q.answer) : '未作答';
+  const tagTxt = answerBrief(q);
 
   const head = document.createElement('div');
   head.className = 'qhead';
