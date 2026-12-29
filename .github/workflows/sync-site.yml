@@ -2,6 +2,7 @@ name: sync-site
 
 # 从最新站点包同步 index.html / src 到仓库根目录，触发 GitHub Pages 重新发布。
 # 这样不用把 150KB 源码逐个文件通过接口写入。
+# retrigger: 2026-12-28s
 on:
   push:
     branches: [main]
