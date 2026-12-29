@@ -4,15 +4,15 @@
  * 所以每页 OCR 完成后立刻把画布转成压缩 JPEG dataURL（用于「原图」页与原题截图），
  * 然后释放原始画布引用，让 GC 能回收。
  */
-import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=r';
-import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=r';
+import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=s';
+import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=s';
 import {
   alignToQuestions, detectGroups, segmentsToSrt, segmentsFromText,
   transcribeBrowser, transcribeApi, decodeAudioTo16k,
-} from './listening.js?b=r';
-import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr } from './solver.js?b=r';
-import * as EXP from './export.js?b=r';
-import { PROXY, apiHeaders } from './proxy.js?b=r';
+} from './listening.js?b=s';
+import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr, thirdCheck, debateDisputed } from './solver.js?b=s';
+import * as EXP from './export.js?b=s';
+import { PROXY, apiHeaders } from './proxy.js?b=s';
 
 /* ------------------------------------------------------------ 状态 */
 const S = {
@@ -50,6 +50,7 @@ function loadCfg() {
   const d = { baseUrl: PROXY.base + '/api/v3',
               model: 'doubao-seed-2-1-pro-260915', asrModel: '', asrPath: '', provider: 'ark',
               upstream: 'ark', verifyModel: '', verifyEnabled: false, vision: false,
+              thirdModel: '', thirdBaseUrl: '', thirdApiKey: '', thirdUpstream: '',
               apiKey: '', boost: true, langs: 'chi_sim+eng',
               whisper: 'Xenova/whisper-tiny', mirror: true };
   try { Object.assign(d, JSON.parse(localStorage.getItem('ps_cfg') || '{}')); } catch { /* ignore */ }
@@ -167,6 +168,10 @@ function openDrawer() {
   $('#cfgAsr').value = S.cfg.asrModel; $('#cfgKey').value = S.cfg.apiKey;
   $('#cfgAsrPath').value = S.cfg.asrPath || '/audio/transcriptions';
   $('#cfgVerifyModel').value = S.cfg.verifyModel || '';
+  $('#cfgThirdModel').value = S.cfg.thirdModel || '';
+  $('#cfgThirdBase').value = S.cfg.thirdBaseUrl || '';
+  $('#cfgThirdKey').value = S.cfg.thirdApiKey || '';
+  $('#cfgThirdUpstream').value = S.cfg.thirdUpstream || '';
   $('#cfgVerify').checked = !!S.cfg.verifyEnabled;
   $('#cfgVision').checked = !!S.cfg.vision;
   $('#cfgPreset').value = PRESETS[S.cfg.provider] ? S.cfg.provider : '';
@@ -395,6 +400,24 @@ async function run() {
       }
     }
 
+    /* ---- 6.7 三号模型复算 + 三模型会诊（最多 3 轮） ---- */
+    let thirdStats = null;
+    if (S.cfg.verifyEnabled && S.cfg.verifyModel && S.cfg.thirdModel && hasKey()
+        && res.questions.some(q => q.verified === 'corrected')) {
+      try {
+        stage('三号模型复算被纠错的题目…', 97);
+        const tc = await thirdCheck(res.questions, S.cfg, m => stage(m, undefined));
+        let db = null;
+        if (tc.disagreed > 0) {
+          stage('三模型会诊（最多 3 轮）…', 98);
+          db = await debateDisputed(res.questions, S.cfg, { maxRounds: 3, onStatus: m => stage(m, undefined) });
+        }
+        thirdStats = { third: tc, debate: db };
+        log(`三号模型：复算 ${tc.checked} 题，一致 ${tc.agreed}，分歧 ${tc.disagreed}，失败 ${tc.failed}`
+          + (db ? `；会诊 ${db.debated} 题，达成一致 ${db.consensus}，仍有分歧 ${db.unresolved}，共 ${db.roundsUsed} 轮` : ''));
+      } catch (e) { log('⚠ 三号模型复算失败：' + e.message); }
+    }
+
     /* ---- 7. 组装结果 ---- */
     const title = guessTitle(res.preamble, res.questions, S.papers[0]?.name);
     S.result = {
@@ -402,7 +425,7 @@ async function run() {
       listening, thumbs,
       meta: {
         pages: pages.length, engine: 'browser(tesseract.js)',
-        stats: { local: stats, llm: llmStats, verify: verifyStats },
+        stats: { local: stats, llm: llmStats, verify: verifyStats, third: thirdStats },
         answer_key: flatKey, answer_key_by_group: keyByGroup,
         answer_zones: res.answer_zones, restart_pages: res.restart_pages,
         groups: detectGroups(listeningQs),
@@ -543,11 +566,17 @@ function renderQ(q) {
     a.innerHTML = `<b>${mathHtml(q.answer)}</b> <span style="color:#888;font-size:11.5px">${esc(srcName(q.answer_source))}</span>`;
     parts.push(a);
   }
-  if (q.verified === 'confirmed') {
-    const v = document.createElement('div'); v.className = 'vtag ok'; v.textContent = '✓ 双模型一致';
-    parts.push(v);
-  } else if (q.verified === 'corrected') {
-    const v = document.createElement('div'); v.className = 'vtag warn'; v.textContent = '⚠ 交叉校验已纠错';
+  const VTAGS = {
+    confirmed: ['✓ 双模型一致', 'ok'],
+    corrected: ['⚠ 交叉校验已纠错', 'warn'],
+    triple_confirmed: ['✓ 三模型一致', 'ok'],
+    debate_consensus: ['✓ 三模型讨论后一致', 'ok'],
+    disputed: ['⚠ 三模型仍有分歧', 'warn'],
+  };
+  if (VTAGS[q.verified]) {
+    const [txt, cls] = VTAGS[q.verified];
+    const v = document.createElement('div'); v.className = 'vtag ' + cls; v.textContent = txt;
+    if (q.debate_rounds) v.textContent += `（讨论 ${q.debate_rounds} 轮）`;
     parts.push(v);
   }
   if (q.verify_note) parts.push(sec('交叉校验评语', q.verify_note));
@@ -776,6 +805,10 @@ function bind() {
     S.cfg.upstream = PRESETS[S.cfg.provider]?.upstream || '';
     S.cfg.apiKey = $('#cfgKey').value.trim();
     S.cfg.verifyModel = $('#cfgVerifyModel').value.trim();
+    S.cfg.thirdModel = $('#cfgThirdModel').value.trim();
+    S.cfg.thirdBaseUrl = $('#cfgThirdBase').value.trim();
+    S.cfg.thirdApiKey = $('#cfgThirdKey').value.trim();
+    S.cfg.thirdUpstream = $('#cfgThirdUpstream').value;
     S.cfg.verifyEnabled = $('#cfgVerify').checked;
     S.cfg.vision = $('#cfgVision').checked;
     S.cfg.boost = $('#optBoost').checked;
@@ -822,6 +855,17 @@ function bind() {
         stage('用校验模型复核…', 60);
         const vs = await verifySolve(S.result.questions, S.cfg, 3, m => stage(m, undefined));
         S.result.meta.stats.verify = vs;
+      }
+      if (S.cfg.verifyEnabled && S.cfg.verifyModel && S.cfg.thirdModel
+          && S.result.questions.some(q => q.verified === 'corrected')) {
+        stage('三号模型复算被纠错的题目…', 80);
+        const tc = await thirdCheck(S.result.questions, S.cfg, m => stage(m, undefined));
+        let db = null;
+        if (tc.disagreed > 0) {
+          stage('三模型会诊（最多 3 轮）…', 90);
+          db = await debateDisputed(S.result.questions, S.cfg, { maxRounds: 3, onStatus: m => stage(m, undefined) });
+        }
+        S.result.meta.stats.third = { third: tc, debate: db };
       }
       stage(`完成：作答 ${st.solved} 题，失败 ${st.failed}`, 100);
       render(); show('stepResult');

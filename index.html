@@ -143,7 +143,7 @@
 <!-- ================= 设置抽屉 ================= -->
 <div id="drawer" class="drawer hidden" role="dialog" aria-label="设置">
   <div class="drawer-in">
-    <div class="drawer-h"><h3>设置 <small style="font-weight:400;opacity:.5;font-size:12px">v2026-12-28r</small></h3><button id="btnCloseDrawer" class="icon-btn">✕</button></div>
+    <div class="drawer-h"><h3>设置 <small style="font-weight:400;opacity:.5;font-size:12px">v2026-12-28s</small></h3><button id="btnCloseDrawer" class="icon-btn">✕</button></div>
     <div class="drawer-b">
       <h4>识别精度</h4>
       <label class="chk row"><input type="checkbox" id="optBoost" checked>
@@ -186,8 +186,17 @@
       <label class="chk row"><input type="checkbox" id="cfgVision">
         AI 识图（手写 / 拍照卷） <small>把整页图片交给大模型转文字，能手写体和排版乱的拍照卷；每页消耗额度，需要填 Key</small></label>
       <label class="chk row"><input type="checkbox" id="cfgVerify">
-        双模型交叉校验 <small>主模型答完后，用校验模型复核，降低错误（约 2 倍额度消耗）</small></label>
+        双模型交叉校验 <small>主模型答完后，用校验模型复核；纠出错后交三号模型复算，三模型有分歧时讨论（≤3 轮）</small></label>
       <label class="row">校验模型<input id="cfgVerifyModel" type="text" placeholder="校验用模型 ID，如 deepseek-v4-1-flash-261214"></label>
+      <label class="row">三号模型（复算 / 会诊）<input id="cfgThirdModel" type="text" placeholder="第三个模型 ID；校验纠错后用它独立复算，有分歧时三模型讨论≤3轮"></label>
+      <label class="row">三号接口地址（可留空）<input id="cfgThirdBase" type="text" placeholder="留空 = 用上面的接口地址"></label>
+      <label class="row">三号 API Key（可留空）<input id="cfgThirdKey" type="password" placeholder="留空 = 用上面的 Key" autocomplete="off"></label>
+      <label class="row">三号转发渠道
+        <select id="cfgThirdUpstream">
+          <option value="">与主配置相同</option>
+          <option value="ark">火山方舟（豆包）</option>
+          <option value="deepseek">DeepSeek</option>
+        </select></label>
       <label class="row">语音模型<input id="cfgAsr" type="text" placeholder="该厂商的语音模型 ID，没有就留空"></label>
       <label class="row">语音接口路径<input id="cfgAsrPath" type="text" placeholder="/audio/transcriptions"></label>
       <label class="row">API Key<input id="cfgKey" type="password" placeholder="原样粘贴，不限格式" autocomplete="off"></label>
@@ -234,7 +243,7 @@
   }
   function boot() {
     n++;
-    import('./src/app.js?b=r-' + n).catch(function (e) {
+    import('./src/app.js?b=s-' + n).catch(function (e) {
       if (n >= MAX) return giveUp(e);
       setTimeout(boot, 700 * n);
     });

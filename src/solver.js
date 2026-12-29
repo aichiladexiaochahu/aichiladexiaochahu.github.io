@@ -11,7 +11,7 @@
  * split_sentences 改用哨兵字符实现，与 Python 的 re.split 结果等价。
  */
 
-import { apiHeaders } from './proxy.js?b=r';
+import { apiHeaders } from './proxy.js?b=s';
 
 const STOP_EN = new Set(`a an the and or but if then than that this these those of to in on at by for
 with about against between into through during before after above below up down out off over
@@ -550,6 +550,9 @@ export async function verifySolve(questions, cfg, batch = 3, onStatus) {
         if (!r) continue;
         touched++;
         stats.checked++;
+        /* 留一份「主模型原始答案/解析」，三模型会诊时作为主模型立场 */
+        if (q.llm_answer === undefined) q.llm_answer = q.answer;
+        if (q.llm_explanation === undefined) q.llm_explanation = q.explanation;
         if (String(r.verdict).toLowerCase() === 'wrong') {
           const fix = String(r.correct_answer || '').trim();
           if (fix) { q.answer = fix; q.answer_source = 'llm'; q.verified = 'corrected'; }
@@ -574,6 +577,196 @@ export async function verifySolve(questions, cfg, batch = 3, onStatus) {
       stats.failed += 1;
       onStatus?.(`⚠ 第 ${part[0]?.number} 题校验失败：${e.message}`);
       pending.shift();
+    }
+  }
+  return stats;
+}
+
+
+/* ------------------------------------------------------------ 三号模型复算 + 三模型会诊 */
+/* 交叉校验纠出错之后，把题交给第三个模型独立再算一遍；
+   如果三号模型和校验模型的结论不一致，就让三个模型循环讨论，最多 maxRounds 轮。 */
+
+function normAns(x) {
+  return String(x || '').trim()
+    .replace(/\$/g, '')
+    .replace(/\\(?:left|right|text|mathrm|mathbf)\b/g, '')
+    .replace(/\\d?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '$1/$2')
+    .replace(/\\d?frac\s*([0-9A-Za-z])\s*\{([^{}]*)\}/g, '$1/$2')
+    .replace(/\\d?frac\s*([0-9A-Za-z])\s*([0-9A-Za-z])/g, '$1/$2')
+    .replace(/[\s,，。.;；:：、]/g, '')
+    .replace(/（/g, '(').replace(/）/g, ')')
+    .toLowerCase();
+}
+
+/* 两个答案是否等价：忽略空格/$、多选题字母顺序、序号顺序 */
+export function sameAnswer(a, b) {
+  const x = normAns(a), y = normAns(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  if (/^[a-g]+$/.test(x) && /^[a-g]+$/.test(y)) {
+    return x.split('').sort().join('') === y.split('').sort().join('');
+  }
+  if (/^[①②③④⑤⑥⑦⑧⑨⑩]+$/.test(x) && /^[①②③④⑤⑥⑦⑧⑨⑩]+$/.test(y)) {
+    return x.split('').sort().join('') === y.split('').sort().join('');
+  }
+  return false;
+}
+
+function thirdCfg(cfg) {
+  const c = { ...cfg, model: cfg.thirdModel || cfg.model };
+  if (cfg.thirdBaseUrl) c.baseUrl = cfg.thirdBaseUrl;
+  if (cfg.thirdApiKey) c.apiKey = cfg.thirdApiKey;
+  if (cfg.thirdUpstream) c.upstream = cfg.thirdUpstream;
+  return c;
+}
+
+const DEBATE_SYSTEM = `你是一位严谨的阅卷仲裁员。现在有三个 AI 模型对同一道题给出了不同答案，请你独立重新解题并作出裁决。
+
+严格要求：
+1. 只输出 JSON，格式为 {"results": [{"number": "题号原文", "final_answer": "你认为正确的最终答案", "reason": "裁决理由：独立推导过程，并指出其他答案错在哪", "confidence": 0.95}]}
+2. 不要因为多数模型选某个答案就附和——必须自己独立推导后再判断；如果另两个答案确实都错，就写你自己算出的答案。
+3. answer 规则：选择题只写字母（多选连写如 "ACD"）；填空题多空用 " | " 分隔；「填序号」题把所有正确的序号写全（如 ①②③④）；解答题写最终结论与关键步骤。
+4. reason 用中文、精炼（250 字以内），公式用 LaTeX 的 $...$ 包裹。
+5. number 必须与输入的 number 完全一致。`;
+
+/* 三号模型：对「交叉校验纠错过」的题独立重算。返回 {checked, agreed, disagreed, failed} */
+export async function thirdCheck(questions, cfg, onStatus) {
+  const stats = { checked: 0, agreed: 0, disagreed: 0, failed: 0 };
+  const todo = questions.filter(q => q.verified === 'corrected' && String(q.answer || '').trim());
+  if (!todo.length || !cfg?.thirdModel) return stats;
+  const t3 = thirdCfg(cfg);
+  for (let i = 0; i < todo.length; i++) {
+    const q = todo[i];
+    onStatus?.(`三号模型复算 ${i + 1}/${todo.length}（第 ${q.number} 题）`);
+    try {
+      const { content, finish } = await chatFull(t3, buildSolveMessages([q]), 6144);
+      const { results } = extractResults(content);
+      const r = results.find(x => String(x.number) === String(q.number)) || results[0];
+      const ans3 = r && r.answer !== undefined ? String(r.answer).trim() : '';
+      if (!ans3) throw new Error(finish === 'length' ? '三号模型回答超长被截断' : '三号模型没给出答案');
+      q.third_model = t3.model;
+      q.third_answer = ans3;
+      q.third_explanation = String(r.explanation || '').slice(0, 1500);
+      stats.checked++;
+      if (sameAnswer(ans3, q.answer)) {
+        q.third_check = 'agree';
+        q.verified = 'triple_confirmed';
+        q.verify_note = (q.verify_note ? q.verify_note + '\n' : '')
+          + `【三号模型 ${t3.model} 复算】与校验模型修正后的答案一致：${ans3}`;
+        stats.agreed++;
+      } else {
+        q.third_check = 'disagree';
+        stats.disagreed++;
+      }
+    } catch (e) {
+      q.third_check = 'error';
+      stats.failed++;
+      onStatus?.(`⚠ 三号模型复算第 ${q.number} 题失败：${e.message}`);
+    }
+  }
+  return stats;
+}
+
+async function askJudge(jcfg, q, cands, round) {
+  const payload = JSON.stringify({
+    round,
+    question: pack(q),
+    candidates: cands.map(c => ({
+      model: c.role, model_id: c.model,
+      answer: String(c.answer || '').slice(0, 1500),
+      explanation: String(c.explanation || '').slice(0, 1200),
+    })),
+  });
+  const { content, finish } = await chatFull(jcfg, [
+    { role: 'system', content: DEBATE_SYSTEM },
+    { role: 'user', content: payload + '\n\n请独立推导后给出最终答案。若题目带 shared_passage 提示可忽略，本题材料在 passage 字段。' },
+  ], 4096);
+  const { results } = extractResults(content);
+  const r = results.find(x => String(x.number) === String(q.number)) || results[0];
+  const ans = r && (r.final_answer ?? r.answer) !== undefined ? String(r.final_answer ?? r.answer).trim() : '';
+  if (!ans) throw new Error(finish === 'length' ? '裁决被截断' : '未返回有效裁决');
+  return { answer: ans, reason: String(r.reason || r.explanation || '').slice(0, 1200) };
+}
+
+/* 三个模型循环讨论：每轮三个模型各自看三方答案与理由后独立裁决（可坚持己见），
+   出现 ≥2 个模型一致即收敛；最多 maxRounds 轮（默认且不超过 3 轮）。 */
+export async function debateDisputed(questions, cfg, { maxRounds = 3, onStatus } = {}) {
+  const roundsCap = Math.max(1, Math.min(3, maxRounds));
+  const stats = { debated: 0, consensus: 0, unresolved: 0, roundsUsed: 0 };
+  const todo = questions.filter(q => q.third_check === 'disagree' && String(q.answer || '').trim());
+  if (!todo.length || !cfg?.thirdModel) return stats;
+  const vcfg = { ...cfg, model: cfg.verifyModel || cfg.model };
+  const t3 = thirdCfg(cfg);
+  const roles = [
+    { role: '主模型', model: cfg.model, cfg },
+    { role: '校验模型', model: vcfg.model, cfg: vcfg },
+    { role: '三号模型', model: t3.model, cfg: t3 },
+  ];
+  for (let qi = 0; qi < todo.length; qi++) {
+    const q = todo[qi];
+    stats.debated++;
+    let cands = [
+      { role: '主模型', model: cfg.model, answer: q.llm_answer || q.answer, explanation: q.llm_explanation || q.explanation || '' },
+      { role: '校验模型', model: vcfg.model, answer: q.answer, explanation: q.explanation || q.verify_note || '' },
+      { role: '三号模型', model: t3.model, answer: q.third_answer, explanation: q.third_explanation || '' },
+    ];
+    let settled = false, used = 0;
+    const history = [];
+    for (let rnd = 1; rnd <= roundsCap && !settled; rnd++) {
+      used = rnd;
+      onStatus?.(`三模型会诊 第 ${qi + 1}/${todo.length} 题 · 第 ${rnd} 轮（第 ${q.number} 题）`);
+      const votes = [];
+      for (const rl of roles) {
+        try {
+          const v = await askJudge(rl.cfg, q, cands, rnd);
+          votes.push({ role: rl.role, model: rl.model, ...v });
+        } catch (e) {
+          votes.push({ role: rl.role, model: rl.model, answer: '', reason: '（本轮该模型未返回：' + e.message + '）' });
+        }
+      }
+      /* 统计票数（按归一化答案归并） */
+      const groups = [];
+      for (const v of votes) {
+        if (!v.answer) continue;
+        const g = groups.find(g => sameAnswer(g.answer, v.answer));
+        if (g) { g.votes.push(v); } else groups.push({ answer: v.answer, votes: [v] });
+      }
+      groups.sort((a, b) => b.votes.length - a.votes.length);
+      history.push(`第${rnd}轮：` + votes.map(v => `${v.role}=${v.answer || '无'}`).join('；'));
+      const top = groups[0];
+      if (top && top.votes.length >= 2) {
+        const finalAns = top.answer;
+        const changed = !sameAnswer(finalAns, q.answer);
+        q.answer = finalAns;
+        q.answer_source = 'llm';
+        q.verified = 'debate_consensus';
+        q.debate_rounds = rnd;
+        q.verify_note = (q.verify_note ? q.verify_note + '\n' : '')
+          + `【三模型会诊·第 ${rnd} 轮达成一致（${top.votes.length}/3）】最终答案：${finalAns}`
+          + (changed ? '（已改动校验模型原修正答案）' : '（维持校验模型修正答案）')
+          + '\n裁决理由：' + top.votes.map(v => `[${v.role}] ${v.reason}`).join(' ｜ ');
+        settled = true;
+      } else if (groups.length > 1) {
+        /* 本轮三方仍各执一词：把各自最终立场带进下一轮 */
+        cands = votes.filter(v => v.answer).map(v => ({
+          role: v.role, model: v.model, answer: v.answer, explanation: v.reason,
+        }));
+      }
+      /* 三方都给出同一个答案时 top.votes.length === 3 已覆盖在上面的 >=2 分支 */
+    }
+    if (settled) {
+      stats.consensus++;
+      stats.roundsUsed += used;
+    } else {
+      /* 3 轮仍无多数：保留票数最多者（并列时保留校验模型修正答案），并标明分歧 */
+      q.verified = 'disputed';
+      q.debate_rounds = used;
+      q.verify_note = (q.verify_note ? q.verify_note + '\n' : '')
+        + `【三模型会诊：已讨论 ${used} 轮仍未取得多数一致，暂保留校验模型修正答案】\n`
+        + history.join('\n');
+      stats.unresolved++;
+      stats.roundsUsed += used;
     }
   }
   return stats;
