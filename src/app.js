@@ -4,15 +4,15 @@
  * 所以每页 OCR 完成后立刻把画布转成压缩 JPEG dataURL（用于「原图」页与原题截图），
  * 然后释放原始画布引用，让 GC 能回收。
  */
-import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=u';
-import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=u';
+import { segmentPages, parseAnswerKey, TYPE_BY_NAME } from './segment.js?b=v';
+import { ingestFile, cropBBox, warmUp, loadTesseract } from './ocr.js?b=v';
 import {
   alignToQuestions, detectGroups, segmentsToSrt, segmentsFromText,
   transcribeBrowser, transcribeApi, decodeAudioTo16k,
-} from './listening.js?b=u';
-import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr, thirdCheck, debateDisputed } from './solver.js?b=u';
-import * as EXP from './export.js?b=u';
-import { PROXY, apiHeaders } from './proxy.js?b=u';
+} from './listening.js?b=v';
+import { localSolve, llmSolve, verifySolve, retryUnsolved, visionOcr, thirdCheck, debateDisputed } from './solver.js?b=v';
+import * as EXP from './export.js?b=v';
+import { PROXY, apiHeaders } from './proxy.js?b=v';
 
 /* ------------------------------------------------------------ 状态 */
 const S = {
@@ -537,7 +537,7 @@ function renderQ(q) {
   const head = document.createElement('div');
   head.className = 'qhead';
   head.innerHTML = `<span class="qno${q.parent_number ? ' sub' : ''}">${esc(q.number)}</span>
-    <span class="qtitle">${esc(firstLine(q.stem) || TYPE_BY_NAME[q.qtype] || '题目')}</span>
+    <span class="qtitle">${q.stem ? mathHtml(firstLineRaw(q.stem), true) : esc(TYPE_BY_NAME[q.qtype] || '题目')}</span>
     <span class="qtag">${esc(TYPE_BY_NAME[q.qtype] || q.qtype)}</span>
     <span class="${tagCls}">${esc(tagTxt)}</span>`;
 
@@ -717,9 +717,10 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
 /* 数学公式渲染：有 KaTeX 就排成真正数学公式，没加载到就把 LaTeX 转成 Unicode 符号文本 */
-function mathHtml(raw) {
+function mathHtml(raw, inlineOnly = false) {
   let s = esc(raw);
   const conv = (texEsc, display) => {
+    if (inlineOnly) display = false;
     const tex = texEsc.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
       .replace(/&quot;/g, '"').replace(/&#39;/g, "'");
     if (window.katex) {
@@ -736,6 +737,11 @@ function mathHtml(raw) {
   return s;
 }
 
+/* 标题用：取题干首行但保留 LaTeX 源码（交给 mathHtml 排版），只去掉 Markdown 标记 */
+function firstLineRaw(s) {
+  const t = String(s || '').replace(/\r/g, '').split('\n').map(x => x.trim()).filter(Boolean)[0] || '';
+  return t.replace(/^#{1,6}\s*/, '').replace(/[*`]/g, '').trim().slice(0, 220);
+}
 function firstLine(s) {
   const t = String(s || '').replace(/\r/g, '').split('\n').map(x => x.trim()).filter(Boolean)[0] || '';
   return t.replace(/^#{1,6}\s*/, '').replace(/[*`$#>]/g, '').replace(/\\[a-zA-Z]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 110);
